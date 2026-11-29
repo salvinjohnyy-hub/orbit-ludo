@@ -7,7 +7,8 @@ import {
   Users,
   Volume2,
   VolumeX,
-  X
+  X,
+  UserX
 } from 'lucide-react'
 
 import {
@@ -32,6 +33,12 @@ type PlayerRow = {
   color: string
   is_spectator: boolean
   joined_at?: string
+  last_seen_at?: string
+  is_connected?: boolean
+}
+
+type LobbyPlayer = Player & {
+  isConnected: boolean
 }
 
 type MessageRow = {
@@ -47,6 +54,34 @@ type RoomRow = {
   game_state: GameState | null
 }
 
+type TimedGameState = GameState & {
+  turnEndsAt?: number
+}
+
+const TURN_SECONDS = 15
+const CONNECTION_TIMEOUT = 15000
+
+function getReconnectToken(): string {
+  const key = 'orbit-ludo-reconnect-token'
+  let token = window.localStorage.getItem(key)
+
+  if (!token) {
+    token = window.crypto?.randomUUID?.() ??
+      `${Date.now()}-${Math.random().toString(36).slice(2)}`
+
+    window.localStorage.setItem(key, token)
+  }
+
+  return token
+}
+
+function withTimer(state: GameState, milliseconds = TURN_SECONDS * 1000): TimedGameState {
+  return {
+    ...state,
+    turnEndsAt: Date.now() + milliseconds
+  }
+}
+
 export default function App() {
   const [name, setName] = useState('')
   const [roomCode, setRoomCode] = useState('')
@@ -54,7 +89,7 @@ export default function App() {
   const [roomId, setRoomId] = useState('')
   const [playerId, setPlayerId] = useState('')
   const [hostPlayerId, setHostPlayerId] = useState('')
-  const [players, setPlayers] = useState<Player[]>([])
+  const [players, setPlayers] = useState<LobbyPlayer[]>([])
   const [spectating, setSpectating] = useState(false)
   const [sound, setSound] = useState(true)
   const [chat, setChat] = useState<MessageRow[]>([])
@@ -65,12 +100,14 @@ export default function App() {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [roomStatus, setRoomStatus] = useState('waiting')
+  const [secondsLeft, setSecondsLeft] = useState(TURN_SECONDS)
 
   const ownMessageIds = useRef<Set<string>>(new Set())
   const receivedMessageIds = useRef<Set<string>>(new Set())
   const chatEndRef = useRef<HTMLDivElement | null>(null)
   const chatOpenRef = useRef(false)
   const channelRef = useRef<ReturnType<typeof supabase.channel> | null>(null)
+  const botActionRef = useRef(false)
 
   const shareUrl = room
     ? `${window.location.origin}/?room=${room}`
@@ -78,6 +115,7 @@ export default function App() {
 
   const activePlayers = players.filter(p => !p.isSpectator)
   const spectators = players.filter(p => p.isSpectator)
+  const isHost = Boolean(playerId && playerId === hostPlayerId)
 
   const currentPlayer = gameState
     ? getCurrentPlayer(gameState)
@@ -96,11 +134,16 @@ export default function App() {
       ? getLegalMoves(gameState, gameState.diceValue)
       : []
 
+  const timedState = gameState as TimedGameState | null
+
+  const currentPlayerConnected = currentPlayer
+    ? players.find(p => p.id === currentPlayer.id)?.isConnected !== false
+    : true
+
   function receiveMessage(m: MessageRow) {
     if (!m?.id || receivedMessageIds.current.has(m.id)) return
 
     receivedMessageIds.current.add(m.id)
-
     setChat(items => [...items, m])
 
     if (!ownMessageIds.current.has(m.id) && !chatOpenRef.current) {
@@ -124,7 +167,7 @@ export default function App() {
       await Promise.all([
         supabase
           .from('room_players')
-          .select('id, display_name, color, is_spectator, joined_at')
+          .select('id, display_name, color, is_spectator, joined_at, last_seen_at, is_connected')
           .eq('room_id', id)
           .order('joined_at', { ascending: true }),
 
@@ -144,17 +187,20 @@ export default function App() {
     if (playerResult.error) {
       setError(playerResult.error.message)
     } else {
-      const orderedRows = (playerResult.data ?? []) as PlayerRow[]
-      const firstActivePlayer = orderedRows.find(p => !p.is_spectator)
+      const rows = (playerResult.data ?? []) as PlayerRow[]
+      const firstActivePlayer = rows.find(p => !p.is_spectator)
+
       setHostPlayerId(firstActivePlayer?.id ?? '')
-      setPlayers(
-        orderedRows.map((p: PlayerRow) => ({
-          id: p.id,
-          name: p.display_name,
-          color: p.color as PlayerColor,
-          isSpectator: p.is_spectator
-        }))
-      )
+
+      setPlayers(rows.map(p => ({
+        id: p.id,
+        name: p.display_name,
+        color: p.color as PlayerColor,
+        isSpectator: p.is_spectator,
+        isConnected: p.is_connected !== false &&
+          (!p.last_seen_at ||
+            Date.now() - new Date(p.last_seen_at).getTime() < CONNECTION_TIMEOUT)
+      })))
     }
 
     if (messageResult.error) {
@@ -176,7 +222,13 @@ export default function App() {
       setRoomStatus(r.status)
 
       if (r.game_state && Array.isArray(r.game_state.players)) {
-        setGameState(r.game_state)
+        const state = r.game_state as TimedGameState
+
+        setGameState(
+          state.turnEndsAt
+            ? state
+            : withTimer(state)
+        )
       } else {
         setGameState(null)
       }
@@ -212,6 +264,7 @@ export default function App() {
 
     try {
       const code = createRoomCode()
+      const reconnectToken = getReconnectToken()
 
       const { data: created, error: roomError } = await supabase
         .from('rooms')
@@ -231,7 +284,10 @@ export default function App() {
           room_id: created.id,
           display_name: name.trim() || 'Player 1',
           color: PLAYER_COLORS[0],
-          is_spectator: false
+          is_spectator: false,
+          reconnect_token: reconnectToken,
+          last_seen_at: new Date().toISOString(),
+          is_connected: true
         })
         .select('id')
         .single()
@@ -266,6 +322,8 @@ export default function App() {
     setError('')
 
     try {
+      const reconnectToken = getReconnectToken()
+
       const { data: found, error: findError } = await supabase
         .from('rooms')
         .select('id, code, status')
@@ -275,14 +333,46 @@ export default function App() {
       if (findError) throw findError
       if (!found) throw new Error('Room not found. Check the code.')
 
-      const { data: existing, error: existingError } = await supabase
+      let existing: {
+        id: string
+        is_spectator: boolean
+      } | null = null
+
+      const { data: tokenMatch, error: tokenError } = await supabase
         .from('room_players')
-        .select('id, display_name, color, is_spectator, joined_at')
+        .select('id, is_spectator')
         .eq('room_id', found.id)
-        .eq('display_name', displayName)
+        .eq('reconnect_token', reconnectToken)
         .maybeSingle()
 
-      if (existingError) throw existingError
+      if (tokenError) throw tokenError
+
+      if (tokenMatch) {
+        existing = tokenMatch
+      } else {
+        // Compatibility with players who joined before reconnect tokens existed.
+        const { data: oldMatch, error: oldError } = await supabase
+          .from('room_players')
+          .select('id, is_spectator')
+          .eq('room_id', found.id)
+          .eq('display_name', displayName)
+          .maybeSingle()
+
+        if (oldError) throw oldError
+
+        if (oldMatch) {
+          existing = oldMatch
+
+          await supabase
+            .from('room_players')
+            .update({
+              reconnect_token: reconnectToken,
+              last_seen_at: new Date().toISOString(),
+              is_connected: true
+            })
+            .eq('id', oldMatch.id)
+        }
+      }
 
       let isSpectator = false
       let joinedPlayerId = ''
@@ -311,7 +401,10 @@ export default function App() {
             room_id: found.id,
             display_name: displayName,
             color: PLAYER_COLORS[(count ?? 0) % 8],
-            is_spectator: isSpectator
+            is_spectator: isSpectator,
+            reconnect_token: reconnectToken,
+            last_seen_at: new Date().toISOString(),
+            is_connected: true
           })
           .select('id')
           .single()
@@ -334,114 +427,76 @@ export default function App() {
       setBusy(false)
     }
   }
-
   async function startGame() {
-    if (playerId !== hostPlayerId) {
-      setError('Only the room host can start the game.')
-      return
-    }
-
-    if (activePlayers.length < 2) {
-      setError('At least 2 players are needed to start.')
-      return
-    }
-
-    if (activePlayers.length > 8) {
-      setError('Maximum 8 active players allowed.')
-      return
-    }
+    if (!isHost || activePlayers.length < 2) return
 
     try {
-      setBusy(true)
-      setError('')
+      const initialState = createInitialGameState(
+        activePlayers.map(p => ({
+          id: p.id,
+          name: p.name,
+          color: p.color,
+          isSpectator: false
+        }))
+      )
 
-      const nextState = createInitialGameState(activePlayers)
-      await saveGameState(nextState)
+      await saveGameState(withTimer(initialState), 'playing')
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Could not start game.')
-    } finally {
-      setBusy(false)
     }
   }
 
   async function rollForTurn() {
-    if (
-      !gameState ||
-      !isMyTurn ||
-      gameState.diceValue !== null ||
-      spectating
-    ) return
+    if (!gameState || !isMyTurn || gameState.diceValue !== null) return
 
-    try {
-      setBusy(true)
-      setError('')
+    const roll = rollDie()
+    const nextState: TimedGameState = {
+      ...(gameState as TimedGameState),
+      diceValue: roll
+    }
 
-      const roll = rollDie()
-      const moves = getLegalMoves(gameState, roll)
+    const moves = getLegalMoves(nextState, roll)
 
-      let nextState: GameState
+    if (moves.length === 0) {
+      nextState.diceValue = null
 
-      if (moves.length === 0) {
-        nextState = {
-          ...gameState,
-          diceValue: null,
-          turnIndex:
-            roll === 6
-              ? gameState.turnIndex
-              : (gameState.turnIndex + 1) % gameState.players.length
-        }
-      } else {
-        nextState = {
-          ...gameState,
-          diceValue: roll
-        }
+      if (roll !== 6) {
+        nextState.turnIndex =
+          (nextState.turnIndex + 1) % nextState.players.length
       }
 
-      await saveGameState(nextState)
-    } catch (e) {
-      setError(e instanceof Error ? e.message : 'Dice roll failed.')
-    } finally {
-      setBusy(false)
+      nextState.turnEndsAt = Date.now() + TURN_SECONDS * 1000
     }
+
+    await saveGameState(nextState)
   }
 
-  async function chooseToken(index: number) {
-    if (
-      !gameState ||
-      !isMyTurn ||
-      gameState.diceValue === null ||
-      spectating
-    ) return
+  async function chooseToken(tokenIndex: number) {
+    if (!gameState || !isMyTurn || gameState.diceValue === null) return
 
     try {
-      setBusy(true)
-      setError('')
-
-      const nextState = moveToken(
-        gameState,
-        index,
-        gameState.diceValue
-      )
+      const roll = gameState.diceValue
+      const moved = moveToken(gameState, tokenIndex, roll)
+      const nextState = withTimer(moved)
 
       await saveGameState(nextState)
     } catch (e) {
-      setError(e instanceof Error ? e.message : 'Token could not move.')
-    } finally {
-      setBusy(false)
+      setError(e instanceof Error ? e.message : 'Could not move token.')
     }
   }
 
   async function sendMessage() {
-    if (!message.trim() || !roomId) return
-
     const body = message.trim()
+    if (!body || !roomId || !playerId) return
+
     setMessage('')
 
     const { data, error: sendError } = await supabase
       .from('room_messages')
       .insert({
         room_id: roomId,
-        display_name: name.trim() || 'Guest',
+        player_id: playerId,
+        display_name: name.trim() || 'Player',
         body
       })
       .select('id, display_name, body')
@@ -453,562 +508,640 @@ export default function App() {
       return
     }
 
-    const sentMessage = data as MessageRow
-    ownMessageIds.current.add(sentMessage.id)
-    receiveMessage(sentMessage)
+    const sent = data as MessageRow
+    ownMessageIds.current.add(sent.id)
+    receiveMessage(sent)
+  }
 
-    if (channelRef.current) {
-      void channelRef.current.send({
-        type: 'broadcast',
-        event: 'new-message',
-        payload: sentMessage
-      })
+  async function kickPlayer(targetId: string) {
+    if (!isHost || targetId === playerId || roomStatus !== 'waiting') return
+
+    const target = players.find(p => p.id === targetId)
+    if (!target || target.isSpectator) return
+
+    const { error: kickError } = await supabase
+      .from('room_players')
+      .delete()
+      .eq('id', targetId)
+      .eq('room_id', roomId)
+
+    if (kickError) {
+      setError(kickError.message)
+      return
     }
-  }  // Load an invitation room code from the URL.
-  useEffect(() => {
-    const invitedRoom = new URLSearchParams(
-      window.location.search
-    ).get('room')
 
-    if (invitedRoom) {
-      setRoomCode(invitedRoom.toUpperCase())
+    await loadRoomData(roomId)
+  }
+
+  async function leaveRoom() {
+    if (!roomId || !playerId) return
+
+    await supabase
+      .from('room_players')
+      .delete()
+      .eq('id', playerId)
+
+    setRoom('')
+    setRoomId('')
+    setPlayerId('')
+    setHostPlayerId('')
+    setPlayers([])
+    setChat([])
+    setGameState(null)
+    setRoomStatus('waiting')
+    setSpectating(false)
+    setError('')
+
+    window.history.replaceState({}, '', window.location.pathname)
+  }
+
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search)
+    const invitation = params.get('room')
+
+    if (invitation) {
+      setRoomCode(invitation.toUpperCase())
     }
   }, [])
 
-  // Keep the chat scrolled to the newest message.
   useEffect(() => {
-    if (chatOpen) {
-      chatEndRef.current?.scrollIntoView({ behavior: 'smooth' })
-    }
-  }, [chat, chatOpen])
+    chatOpenRef.current = chatOpen
+  }, [chatOpen])
 
-  // Live room updates. Database polling is also used as a fallback so
-  // chat delivery does not depend on a Realtime broadcast arriving.
+  useEffect(() => {
+    chatEndRef.current?.scrollIntoView({ behavior: 'smooth' })
+  }, [chat])
+
+  // Keep the player's connection heartbeat alive.
+  useEffect(() => {
+    if (!playerId) return
+
+    const updateHeartbeat = async () => {
+      await supabase
+        .from('room_players')
+        .update({
+          last_seen_at: new Date().toISOString(),
+          is_connected: true
+        })
+        .eq('id', playerId)
+    }
+
+    updateHeartbeat()
+
+    const heartbeat = window.setInterval(updateHeartbeat, 5000)
+
+    return () => window.clearInterval(heartbeat)
+  }, [playerId])
+
+  // Realtime updates plus polling as a backup.
   useEffect(() => {
     if (!roomId) return
 
     let active = true
 
-    const syncMessages = async () => {
-      const { data, error: syncError } = await supabase
-        .from('room_messages')
-        .select('id, display_name, body')
-        .eq('room_id', roomId)
-        .order('created_at', { ascending: false })
-        .limit(150)
-
-      if (!active) return
-      if (syncError) {
-        console.error('Chat sync failed:', syncError.message)
-        return
-      }
-
-      ;((data ?? []) as MessageRow[]).reverse().forEach(receiveMessage)
-    }
-
-    // Keep the lobby player list fresh even when Supabase Realtime
-    // notifications are delayed or unavailable on one of the browsers.
-    const syncRoomPlayers = async () => {
-      const { data, error: playersError } = await supabase
-        .from('room_players')
-        .select('id, display_name, color, is_spectator, joined_at')
-        .eq('room_id', roomId)
-        .order('joined_at', { ascending: true })
-
-      if (!active) return
-      if (playersError) {
-        console.error('Lobby player sync failed:', playersError.message)
-        return
-      }
-
-      const rows = (data ?? []) as PlayerRow[]
-      const firstActivePlayer = rows.find(player => !player.is_spectator)
-      setHostPlayerId(firstActivePlayer?.id ?? '')
-      setPlayers(rows.map(player => ({
-        id: player.id,
-        name: player.display_name,
-        color: player.color as PlayerColor,
-        isSpectator: player.is_spectator
-      })))
-    }
-
-    // Keep the game screen synchronized even if Supabase Realtime
-    // does not deliver the room UPDATE event to another browser.
     const syncRoomState = async () => {
-      const { data, error: roomSyncError } = await supabase
-        .from('rooms')
-        .select('id, code, status, game_state')
-        .eq('id', roomId)
-        .single()
-
       if (!active) return
-      if (roomSyncError) {
-        console.error('Game state sync failed:', roomSyncError.message)
-        return
-      }
-
-      const updated = data as RoomRow
-      setRoomStatus(updated.status)
-      if (updated.game_state && Array.isArray(updated.game_state.players)) {
-        setGameState(updated.game_state)
-      } else {
-        setGameState(null)
-      }
+      await loadRoomData(roomId)
     }
 
     const channel = supabase
-      .channel(`room-${roomId}`, {
-        config: { broadcast: { self: false } }
-      })
-      .on('broadcast', { event: 'new-message' }, payload => {
-        if (active) receiveMessage(payload.payload as MessageRow)
-      })
+      .channel(`room-${roomId}`)
       .on(
         'postgres_changes',
-        { event: '*', schema: 'public', table: 'room_players', filter: `room_id=eq.${roomId}` },
-        () => { if (active) void syncRoomPlayers() }
+        {
+          event: '*',
+          schema: 'public',
+          table: 'room_players',
+          filter: `room_id=eq.${roomId}`
+        },
+        syncRoomState
       )
       .on(
         'postgres_changes',
-        { event: 'INSERT', schema: 'public', table: 'room_messages', filter: `room_id=eq.${roomId}` },
-        payload => { if (active) receiveMessage(payload.new as MessageRow) }
+        {
+          event: 'INSERT',
+          schema: 'public',
+          table: 'room_messages',
+          filter: `room_id=eq.${roomId}`
+        },
+        payload => receiveMessage(payload.new as MessageRow)
       )
       .on(
         'postgres_changes',
-        { event: 'UPDATE', schema: 'public', table: 'rooms', filter: `id=eq.${roomId}` },
-        payload => {
-          if (!active) return
-          const updated = payload.new as RoomRow
-          setRoomStatus(updated.status)
-          if (updated.game_state && Array.isArray(updated.game_state.players)) {
-            setGameState(updated.game_state)
-          } else {
-            setGameState(null)
-          }
-        }
+        {
+          event: 'UPDATE',
+          schema: 'public',
+          table: 'rooms',
+          filter: `id=eq.${roomId}`
+        },
+        syncRoomState
       )
-      .subscribe(status => {
-        if (status === 'SUBSCRIBED') void syncMessages()
-        if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT') {
-          setError('Live connection problem. Chat will keep checking for new messages.')
-        }
-      })
+      .subscribe()
 
     channelRef.current = channel
-    void syncMessages()
-    void syncRoomPlayers()
-    void syncRoomState()
-    const pollId = window.setInterval(() => {
-      void syncMessages()
-      void syncRoomPlayers()
-      void syncRoomState()
-    }, 1200)
+
+    const poll = window.setInterval(syncRoomState, 1200)
 
     return () => {
       active = false
-      window.clearInterval(pollId)
+      window.clearInterval(poll)
+      supabase.removeChannel(channel)
       channelRef.current = null
-      void supabase.removeChannel(channel)
     }
   }, [roomId])
 
+  // Update the visible countdown.
+  useEffect(() => {
+    if (!isPlaying || !timedState?.turnEndsAt) return
+
+    const updateCountdown = () => {
+      const remaining = Math.max(
+        0,
+        Math.ceil((timedState.turnEndsAt! - Date.now()) / 1000)
+      )
+
+      setSecondsLeft(remaining)
+    }
+
+    updateCountdown()
+
+    const interval = window.setInterval(updateCountdown, 200)
+
+    return () => window.clearInterval(interval)
+  }, [isPlaying, timedState?.turnEndsAt])
+
+  // Host handles timed-out turns and disconnected-player bot turns.
+  useEffect(() => {
+    if (!isHost || !isPlaying || !gameState || !currentPlayer) return
+    if (!timedState?.turnEndsAt || botActionRef.current) return
+
+    const remaining = timedState.turnEndsAt - Date.now()
+    if (remaining > 0) return
+
+    botActionRef.current = true
+
+    const handleExpiredTurn = async () => {
+      try {
+        const player = players.find(p => p.id === currentPlayer.id)
+        const disconnected = !player || !player.isConnected
+
+        // A connected player who runs out of time loses the turn.
+        if (!disconnected) {
+          const skipped: TimedGameState = {
+            ...(gameState as TimedGameState),
+            diceValue: null,
+            turnIndex: (gameState.turnIndex + 1) % gameState.players.length,
+            turnEndsAt: Date.now() + TURN_SECONDS * 1000
+          }
+
+          await saveGameState(skipped)
+          return
+        }
+
+        // A disconnected player is temporarily controlled by the bot.
+        let botState: GameState = {
+          ...gameState,
+          diceValue: null
+        }
+
+        const roll = rollDie()
+        botState = {
+          ...botState,
+          diceValue: roll
+        }
+
+        const possibleMoves = getLegalMoves(botState, roll)
+
+        if (possibleMoves.length > 0) {
+          const randomIndex = Math.floor(Math.random() * possibleMoves.length)
+          botState = moveToken(botState, possibleMoves[randomIndex], roll)
+        } else if (roll !== 6) {
+          botState = {
+            ...botState,
+            turnIndex: (botState.turnIndex + 1) % botState.players.length,
+            diceValue: null
+          }
+        } else {
+          botState = {
+            ...botState,
+            diceValue: null
+          }
+        }
+
+        const nextState = withTimer(botState)
+        await saveGameState(nextState)
+      } catch (e) {
+        console.error('Automatic turn failed:', e)
+      } finally {
+        botActionRef.current = false
+      }
+    }
+
+    handleExpiredTurn()
+  }, [
+    isHost,
+    isPlaying,
+    gameState,
+    currentPlayer,
+    players,
+    timedState?.turnEndsAt
+  ])
+
+  const copyRoomLink = async () => {
+    try {
+      await navigator.clipboard.writeText(shareUrl)
+    } catch {
+      setError('Could not copy the invitation link.')
+    }
+  }
+
+  const copyRoomCode = async () => {
+    try {
+      await navigator.clipboard.writeText(room)
+    } catch {
+      setError('Could not copy the room code.')
+    }
+  }
+
   return (
-    <main className={`shell ${isPlaying ? 'playing-shell' : ''}`}>
-      {!isPlaying && (
-        <header className="topbar">
-          <a className="brand" href="#">
-            <span className="brand-mark">✦</span> ORBIT <b>LUDO</b>
-          </a>
+    <main className="shell">
+      {!roomId ? (
+        <>
+          <header className="topbar">
+            <div className="brand">
+              <span className="brand-mark">O</span>
+              <span>ORBIT LUDO</span>
+            </div>
+            <button
+              className="sound-button"
+              onClick={() => setSound(!sound)}
+              aria-label="Toggle sound"
+            >
+              {sound ? <Volume2 size={19} /> : <VolumeX size={19} />}
+            </button>
+          </header>
 
-          <button
-            className="icon-button"
-            onClick={() => setSound(v => !v)}
-            aria-label="Toggle sound"
-          >
-            {sound ? <Volume2 /> : <VolumeX />}
-          </button>
-        </header>
-      )}
+          <section className="hero">
+            <p className="eyebrow">THE CLASSIC, REIMAGINED</p>
+            <h1>Roll. Race. Rule the board.</h1>
+            <p>Bring your people together. Create a room, invite your friends and play.</p>
+            <p className="made-by">Made by Salu 💋❤️</p>
+          </section>
 
-      {!isPlaying && (
-        <section className="hero">
-          <div className="eyebrow">
-            <span /> THE CLASSIC, REIMAGINED
-          </div>
+          <section className="entry-card">
+            <label htmlFor="player-name">YOUR NAME</label>
+            <input
+              id="player-name"
+              value={name}
+              onChange={e => setName(e.target.value)}
+              placeholder="Enter your name"
+              maxLength={18}
+            />
 
-          <h1>
-            Roll. Race.
-            <br />
-            <em>Rule the board.</em>
-          </h1>
+            <button
+              className="primary"
+              onClick={createGame}
+              disabled={busy}
+            >
+              <Plus size={18} />
+              {busy ? 'Creating...' : 'Create a room'}
+            </button>
 
-          <p>
-            Bring your people together for a little friendly chaos.
-            Invite up to eight players.
-          </p>
+            <div className="entry-divider">
+              <span>OR JOIN A ROOM</span>
+            </div>
 
-          {!room ? (
-            <div className="entry-card">
-              <label htmlFor="player-name">YOUR PLAYER NAME</label>
+            <label htmlFor="room-code">ROOM CODE</label>
+            <input
+              id="room-code"
+              value={roomCode}
+              onChange={e => setRoomCode(e.target.value.toUpperCase())}
+              placeholder="Enter room code"
+              maxLength={8}
+            />
 
-              <input
-                id="player-name"
-                value={name}
-                onChange={e => setName(e.target.value)}
-                placeholder="Enter your name"
-                maxLength={18}
-              />
+            <button
+              className="secondary"
+              onClick={joinGame}
+              disabled={busy}
+            >
+              <Users size={18} />
+              {busy ? 'Joining...' : 'Join room'}
+            </button>
 
+            {error && <p className="error-message">{error}</p>}
+          </section>
+
+          <footer className="footer">
+            Made by Salu 💋❤️
+          </footer>
+        </>
+      ) : (
+        <>
+          <header className="topbar">
+            <div className="brand">
+              <span className="brand-mark">O</span>
+              <span>ORBIT LUDO</span>
+            </div>
+
+            <div className="topbar-actions">
               <button
-                className="primary"
-                onClick={createGame}
-                disabled={busy}
+                className="secondary small-button"
+                onClick={copyRoomCode}
               >
-                <Plus size={18} />
-                {busy ? 'Creating...' : 'Create a room'}
+                <Copy size={16} />
+                {room}
               </button>
 
-              <div className="or">
-                <span /> OR JOIN A ROOM <span />
+              <button
+                className="sound-button"
+                onClick={() => setSound(!sound)}
+                aria-label="Toggle sound"
+              >
+                {sound ? <Volume2 size={19} /> : <VolumeX size={19} />}
+              </button>
+
+              <button
+                className="sound-button"
+                onClick={leaveRoom}
+                aria-label="Leave room"
+              >
+                <X size={19} />
+              </button>
+            </div>
+          </header>
+
+          {roomStatus === 'waiting' ? (
+            <section className="room-card">
+              <div className="room-heading">
+                <p className="eyebrow">ROOM LOBBY</p>
+                <h1>Waiting for players</h1>
+                <p>Share the room code or invitation link with your friends.</p>
               </div>
 
-              <div className="join-row">
-                <input
-                  value={roomCode}
-                  onChange={e => setRoomCode(e.target.value)}
-                  placeholder="Enter room code"
-                  maxLength={8}
-                />
-
-                <button
-                  className="secondary"
-                  onClick={joinGame}
-                  disabled={busy}
-                >
-                  Join
+              <div className="invite-box">
+                <div>
+                  <span className="eyebrow">ROOM CODE</span>
+                  <strong>{room}</strong>
+                </div>
+                <button className="secondary" onClick={copyRoomCode}>
+                  <Copy size={16} />
+                  Copy code
                 </button>
               </div>
 
-              {error && <p className="error-text">{error}</p>}
-            </div>
-          ) : (
-            <div className="entry-card room-card">
-              <div className="room-heading">
-                <span className="live-dot" />
-                {roomStatus === 'waiting' ? 'ROOM LOBBY' : 'GAME IN PROGRESS'}
-              </div>
-
-              <div className="room-code">{room}</div>
-
-              <p>Share this invitation link with your friends.</p>
-
               <button
-                className="primary"
-                onClick={() => {
-                  void navigator.clipboard.writeText(shareUrl)
-                }}
+                className="secondary invite-link-button"
+                onClick={copyRoomLink}
               >
-                <Copy size={17} />
+                <Copy size={16} />
                 Copy invitation link
               </button>
 
-              <div className="room-meta">
-                <Users size={16} />
-                {activePlayers.length} players · {spectators.length} spectators
+              <div className="player-section">
+                <div className="section-heading">
+                  <h2>Players</h2>
+                  <span>{activePlayers.length}/8</span>
+                </div>
+
+                <div className="player-list">
+                  {activePlayers.map((player, index) => (
+                    <div className="player-row" key={player.id}>
+                      <div className="player-info">
+                        <span
+                          className="player-dot"
+                          style={{ background: player.color }}
+                        />
+                        <span>{player.name}</span>
+                        {player.id === hostPlayerId && (
+                          <span className="host-label">HOST</span>
+                        )}
+                        {!player.isConnected && (
+                          <span className="disconnected-label">OFFLINE</span>
+                        )}
+                      </div>
+
+                      {isHost && player.id !== playerId && (
+                        <button
+                          className="kick-button"
+                          onClick={() => kickPlayer(player.id)}
+                          title="Remove player"
+                        >
+                          <UserX size={17} />
+                        </button>
+                      )}
+                    </div>
+                  ))}
+
+                  {activePlayers.length === 0 && (
+                    <p className="empty-message">No players yet.</p>
+                  )}
+                </div>
               </div>
 
-              <div className="player-list">
-                {players.map(p => (
-                  <span
-                    key={p.id}
-                    className={`player-chip ${p.color}`}
-                  >
-                    {p.name}
-                    {p.id === playerId ? ' · you' : ''}
-                    {p.isSpectator ? ' · watching' : ''}
-                  </span>
-                ))}
-              </div>
+              {spectators.length > 0 && (
+                <div className="player-section">
+                  <div className="section-heading">
+                    <h2>Spectators</h2>
+                    <span>{spectators.length}</span>
+                  </div>
 
-              {roomStatus === 'waiting' && !spectating && playerId === hostPlayerId && (
-                <button
-                  className="primary"
-                  onClick={startGame}
-                  disabled={busy || activePlayers.length < 2}
-                >
-                  {busy ? 'Starting...' : 'Start Ludo'}
-                </button>
+                  {spectators.map(player => (
+                    <div className="player-row" key={player.id}>
+                      <span>{player.name}</span>
+                      <span className="spectator-label">WATCHING</span>
+                    </div>
+                  ))}
+                </div>
               )}
 
-              <div className="room-note">
-                {roomStatus === 'waiting'
-                  ? (playerId === hostPlayerId ? 'Waiting for players to join.' : 'Waiting for the room host to start the game.')
-                  : 'The game is in progress.'}
-              </div>
-
-              {error && <p className="error-text">{error}</p>}
-            </div>
-          )}
-        </section>
-      )}
-
-      {gameState && (
-        <section
-          className="game-preview"
-          style={
-            isPlaying
-              ? {
-                  position: 'fixed',
-                  inset: 0,
-                  zIndex: 20,
-                  width: '100%',
-                  height: '100dvh',
-                  maxWidth: 'none',
-                  margin: 0,
-                  padding: '12px',
-                  boxSizing: 'border-box',
-                  overflowY: 'auto',
-                  background: '#101322'
-                }
-              : undefined
-          }
-        >
-          <div className="section-head">
-            <div>
-              <span className="eyebrow">LIVE GAME · ROOM {room}</span>
-              <h2>Orbit Ludo table</h2>
-            </div>
-
-            <span className="player-count">
-              {gameState.players.length} PLAYERS
-            </span>
-          </div>
-
-          <div className="game-panel">
-            <div style={{ textAlign: 'center', padding: '12px 0' }}>
-              <h3 style={{ margin: '0 0 8px' }}>
-                {gameState.winnerId
-                  ? `${gameState.players.find(p => p.id === gameState.winnerId)?.name ?? 'Player'} wins!`
-                  : `${currentPlayer?.name ?? 'Waiting'}'s turn`}
-              </h3>
-
-              <p style={{ color: '#aeb5c8', fontSize: 13 }}>
-                {spectating
-                  ? 'You are watching this game.'
-                  : isMyTurn
-                    ? gameState.diceValue === null
-                      ? 'Roll the dice to play.'
-                      : 'Choose one of your highlighted tokens.'
-                    : 'Waiting for the current player.'}
-              </p>
-
-              <button
-                className="die"
-                onClick={rollForTurn}
-                disabled={
-                  busy ||
-                  spectating ||
-                  !isMyTurn ||
-                  gameState.diceValue !== null ||
-                  Boolean(gameState.winnerId)
-                }
-                style={{
-                  border: 0,
-                  margin: '18px auto',
-                  opacity:
-                    !isMyTurn || gameState.diceValue !== null ? 0.6 : 1
-                }}
-              >
-                {gameState.diceValue ?? <Dice5 size={36} />}
-              </button>
-
-              {gameState.diceValue !== null && isMyTurn && (
-                <p style={{ color: '#aaa4ff' }}>
-                  You rolled {gameState.diceValue}
+              {isHost ? (
+                <button
+                  className="primary start-button"
+                  onClick={startGame}
+                  disabled={activePlayers.length < 2}
+                >
+                  <Dice5 size={19} />
+                  Start game
+                </button>
+              ) : (
+                <p className="waiting-message">
+                  Waiting for the host to start the game...
                 </p>
               )}
-            </div>
 
-            <LudoBoard
-              gameState={gameState}
-              playerId={playerId}
-              legalMoves={legalMoves}
-              isMyTurn={isMyTurn && !spectating && !busy}
-              onTokenClick={chooseToken}
-            />
-          </div>
-        </section>
-      )}
+              {error && <p className="error-message">{error}</p>}
+            </section>
+          ) : (
+            <section className="game-panel">
+              <div className="game-header">
+                <div>
+                  <p className="eyebrow">ROOM {room}</p>
+                  <h1>{gameState?.winnerId
+                    ? `${gameState.players.find(p => p.id === gameState.winnerId)?.name ?? 'Player'} wins!`
+                    : 'Game in progress'}
+                  </h1>
+                </div>
 
-      {room && gameState && (
-        <>
+                <div className="turn-timer">
+                  <span>TIME LEFT</span>
+                  <strong className={secondsLeft <= 5 ? 'timer-danger' : ''}>
+                    {secondsLeft}s
+                  </strong>
+                </div>
+              </div>
+
+              <div className="timer-track">
+                <div
+                  className={`timer-progress ${secondsLeft <= 5 ? 'timer-progress-danger' : ''}`}
+                  style={{ width: `${(secondsLeft / TURN_SECONDS) * 100}%` }}
+                />
+              </div>
+
+              {gameState && currentPlayer && (
+                <>
+                  <div className="turn-banner">
+                    <span
+                      className="player-dot"
+                      style={{ background: currentPlayer.color }}
+                    />
+                    <div>
+                      <strong>
+                        {isMyTurn ? 'Your turn' : `${currentPlayer.name}'s turn`}
+                      </strong>
+                      <span>
+                        {currentPlayerConnected ? 'Player connected' : 'Bot controlling this player'}
+                      </span>
+                    </div>
+                  </div>
+
+                  <div className="board-wrapper">
+                    <LudoBoard
+                      gameState={gameState}
+                      playerId={playerId}
+                      legalMoves={legalMoves}
+                      isMyTurn={isMyTurn}
+                      onTokenClick={chooseToken}
+                    />
+                  </div>
+
+                  <div className="game-controls">
+                    <div className="dice-area">
+                      <button
+                        className={`die ${gameState.diceValue !== null ? 'die-rolled' : ''}`}
+                        onClick={rollForTurn}
+                        disabled={!isMyTurn || gameState.diceValue !== null || Boolean(gameState.winnerId)}
+                      >
+                        {gameState.diceValue ?? <Dice5 size={30} />}
+                      </button>
+
+                      <span>
+                        {gameState.diceValue !== null
+                          ? legalMoves.length > 0
+                            ? 'Choose a token'
+                            : 'No legal moves'
+                          : isMyTurn
+                            ? 'Roll the dice'
+                            : 'Waiting for your turn'}
+                      </span>
+                    </div>
+
+                    <div className="game-player-strip">
+                      {gameState.players.map(player => (
+                        <div
+                          className={`game-player-chip ${currentPlayer.id === player.id ? 'active' : ''}`}
+                          key={player.id}
+                        >
+                          <span
+                            className="player-dot"
+                            style={{ background: player.color }}
+                          />
+                          <span>{player.name}</span>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                </>
+              )}
+
+              {spectating && (
+                <p className="spectator-notice">
+                  You are watching this game as a spectator.
+                </p>
+              )}
+
+              {error && <p className="error-message">{error}</p>}
+            </section>
+          )}
+
           <button
-            type="button"
-            onClick={() => {
-              if (chatOpen) {
-                closeChat()
-              } else {
-                openChat()
-              }
-            }}
-            aria-label="Open room chat"
-            style={{
-              position: 'fixed',
-              right: 20,
-              bottom: 20,
-              zIndex: 60,
-              width: 58,
-              height: 58,
-              borderRadius: '50%',
-              border: '2px solid rgba(255,255,255,0.2)',
-              background: '#7565f5',
-              color: 'white',
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              boxShadow: '0 8px 30px rgba(0,0,0,0.4)',
-              cursor: 'pointer'
-            }}
+            className="chat-float-button"
+            onClick={() => chatOpen ? closeChat() : openChat()}
+            aria-label="Open chat"
           >
-            {chatOpen ? <X size={25} /> : <MessageCircle size={25} />}
-
+            {chatOpen ? <X size={22} /> : <MessageCircle size={22} />}
             {!chatOpen && unreadCount > 0 && (
-              <span
-                style={{
-                  position: 'absolute',
-                  top: -5,
-                  right: -5,
-                  minWidth: 21,
-                  height: 21,
-                  padding: '0 5px',
-                  borderRadius: 20,
-                  background: '#f04452',
-                  color: 'white',
-                  fontSize: 12,
-                  fontWeight: 800,
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                  border: '2px solid #101322'
-                }}
-              >
-                {unreadCount > 9 ? '9+' : unreadCount}
+              <span className="unread-badge">
+                {unreadCount > 99 ? '99+' : unreadCount}
               </span>
             )}
           </button>
 
           {chatOpen && (
-            <div
-              style={{
-                position: 'fixed',
-                right: 16,
-                bottom: 90,
-                zIndex: 60,
-                width: 'min(350px, calc(100vw - 32px))',
-                height: 'min(440px, calc(100dvh - 120px))',
-                background: '#20243a',
-                border: '1px solid rgba(255,255,255,0.14)',
-                borderRadius: 18,
-                boxShadow: '0 15px 50px rgba(0,0,0,0.5)',
-                display: 'flex',
-                flexDirection: 'column',
-                overflow: 'hidden'
-              }}
-            >
-              <div
-                style={{
-                  padding: '15px 17px',
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'space-between',
-                  borderBottom: '1px solid rgba(255,255,255,0.1)',
-                  color: 'white'
-                }}
-              >
-                <strong style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
-                  <MessageCircle size={18} />
-                  Room chat
-                </strong>
-
-                <button
-                  type="button"
-                  onClick={closeChat}
-                  aria-label="Close chat"
-                  style={{
-                    background: 'transparent',
-                    color: 'white',
-                    border: 0,
-                    cursor: 'pointer'
-                  }}
-                >
-                  <X size={20} />
+            <aside className="chat-panel">
+              <div className="chat-header">
+                <div>
+                  <strong>Room chat</strong>
+                  <span>{players.length} people</span>
+                </div>
+                <button onClick={closeChat} aria-label="Close chat">
+                  <X size={19} />
                 </button>
               </div>
 
-              <div
-                className="chat-messages"
-                style={{
-                  flex: 1,
-                  overflowY: 'auto',
-                  padding: 14
-                }}
-              >
-                {chat.length === 0 && (
-                  <p style={{ color: '#aeb5c8', textAlign: 'center' }}>
-                    No messages yet. Say hello!
-                  </p>
-                )}
-
+              <div className="chat-messages">
                 {chat.map(item => (
                   <div
+                    className={`chat-message ${ownMessageIds.current.has(item.id) ? 'own-message' : ''}`}
                     key={item.id}
-                    style={{
-                      marginBottom: 12,
-                      overflowWrap: 'anywhere'
-                    }}
                   >
-                    <strong style={{ color: '#aaa4ff', fontSize: 12 }}>
-                      {item.display_name}
-                    </strong>
-
-                    <p style={{ color: 'white', margin: '3px 0 0' }}>
-                      {item.body}
-                    </p>
+                    <strong>{item.display_name}</strong>
+                    <p>{item.body}</p>
                   </div>
                 ))}
 
                 <div ref={chatEndRef} />
+
+                {chat.length === 0 && (
+                  <p className="empty-message">No messages yet. Say hello!</p>
+                )}
               </div>
 
               <form
-                className="chat-form"
+                className="chat-input-row"
                 onSubmit={e => {
                   e.preventDefault()
-                  void sendMessage()
-                }}
-                style={{
-                  display: 'flex',
-                  gap: 8,
-                  padding: 12,
-                  borderTop: '1px solid rgba(255,255,255,0.1)'
+                  sendMessage()
                 }}
               >
                 <input
                   value={message}
                   onChange={e => setMessage(e.target.value)}
                   placeholder="Write a message..."
-                  maxLength={200}
-                  style={{ flex: 1, minWidth: 0 }}
+                  maxLength={500}
                 />
-
-                <button type="submit" disabled={!message.trim()}>
-                  Send
+                <button
+                  type="submit"
+                  disabled={!message.trim()}
+                  aria-label="Send message"
+                >
+                  <MessageCircle size={18} />
                 </button>
               </form>
-            </div>
+            </aside>
           )}
         </>
       )}
     </main>
   )
-      }
+}
