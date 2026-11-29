@@ -749,7 +749,7 @@ export default function App() {
         >
           <div className="section-head">
             <div>
-              <spanclassName="eyebrow">LIVE GAME · ROOM {room}</span>
+              <span className="eyebrow">LIVE GAME · ROOM {room}</span>
               <h2>Orbit Ludo table</h2>
             </div>
 
