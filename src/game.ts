@@ -29,9 +29,10 @@ export const TRACK_LENGTH = 52
 export const HOME_LENGTH = 6
 export const FINISH_POSITION = TRACK_LENGTH + HOME_LENGTH - 1
 
-// Traditional start squares, in red / blue / green / yellow order.
-const CLASSIC_STARTS = [6, 18, 32, 44]
-const EIGHT_PLAYER_STARTS = [6, 18, 32, 44, 6, 18, 32, 44]
+// These offsets match the exact clockwise track coordinates in LudoBoard.tsx.
+// Red, blue, green and yellow enter the shared track at 0, 13, 26 and 39.
+const CLASSIC_STARTS = [0, 13, 26, 39]
+const EIGHT_PLAYER_STARTS = [0, 13, 26, 39, 0, 13, 26, 39]
 const STAR_SQUARES = [8, 21, 34, 47]
 
 export function createRoomCode(): string {
