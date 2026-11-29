@@ -1,12 +1,4 @@
-export type PlayerColor =
-  | 'red'
-  | 'blue'
-  | 'green'
-  | 'yellow'
-  | 'purple'
-  | 'orange'
-  | 'teal'
-  | 'pink'
+export type PlayerColor = 'red' | 'blue' | 'green' | 'yellow' | 'purple' | 'orange' | 'teal' | 'pink'
 
 export type Player = {
   id: string
@@ -16,11 +8,8 @@ export type Player = {
 }
 
 export type GamePlayer = Player & {
-  /** Position of this player's start square on the shared 52-square loop. */
   startOffset: number
-  /** One of the four traditional bases/home lanes. Extra players share a lane. */
   laneIndex: number
-  /** Position in the room's active-player order. */
   slotIndex: number
 }
 
@@ -33,17 +22,16 @@ export type GameState = {
 }
 
 export const PLAYER_COLORS: PlayerColor[] = [
-  'red', 'blue', 'green', 'yellow',
-  'purple', 'orange', 'teal', 'pink'
+  'red', 'blue', 'green', 'yellow', 'purple', 'orange', 'teal', 'pink'
 ]
 
 export const TRACK_LENGTH = 52
 export const HOME_LENGTH = 6
-export const FINISH_POSITION = TRACK_LENGTH + HOME_LENGTH - 1 // 57
+export const FINISH_POSITION = TRACK_LENGTH + HOME_LENGTH - 1
 
-// Four-player starts match the four traditional Ludo arms.
-const CLASSIC_STARTS = [50, 11, 24, 37]
-const EIGHT_PLAYER_STARTS = [50, 11, 24, 37, 50, 11, 24, 37]
+// Traditional start squares, in red / blue / green / yellow order.
+const CLASSIC_STARTS = [6, 18, 32, 44]
+const EIGHT_PLAYER_STARTS = [6, 18, 32, 44, 6, 18, 32, 44]
 const STAR_SQUARES = [8, 21, 34, 47]
 
 export function createRoomCode(): string {
@@ -60,14 +48,10 @@ export function canLeaveHome(roll: number): boolean {
 
 export function createInitialGameState(players: Player[]): GameState {
   const activePlayers = players.filter(player => !player.isSpectator)
-
   if (activePlayers.length < 2 || activePlayers.length > 8) {
     throw new Error('A Ludo game requires 2 to 8 active players.')
   }
 
-  // Up to four players use the classic start squares. With 5–8 players,
-  // additional players share one of the four traditional routes and
-  // finishing lanes. This keeps every route connected to its home lane.
   const starts = activePlayers.length <= 4
     ? CLASSIC_STARTS.slice(0, activePlayers.length)
     : EIGHT_PLAYER_STARTS.slice(0, activePlayers.length)
@@ -104,9 +88,7 @@ export function getTrackPosition(player: GamePlayer, progress: number): number |
 
 export function isSafeSquare(position: number, players: GamePlayer[] = []): boolean {
   const normalized = ((position % TRACK_LENGTH) + TRACK_LENGTH) % TRACK_LENGTH
-  return STAR_SQUARES.includes(normalized) ||
-    CLASSIC_STARTS.includes(normalized) ||
-    players.some(player => player.startOffset === normalized)
+  return STAR_SQUARES.includes(normalized) || players.some(player => player.startOffset === normalized)
 }
 
 export function getLegalMoves(state: GameState, roll: number): number[] {
@@ -126,12 +108,8 @@ export function getLegalMoves(state: GameState, roll: number): number[] {
 export function moveToken(state: GameState, tokenIndex: number, roll: number): GameState {
   const player = getCurrentPlayer(state)
   if (!player || state.winnerId) throw new Error('The game has already finished.')
-  if (!Number.isInteger(tokenIndex) || tokenIndex < 0 || tokenIndex > 3) {
-    throw new Error('Invalid token.')
-  }
-  if (!getLegalMoves(state, roll).includes(tokenIndex)) {
-    throw new Error('That token cannot move with this roll.')
-  }
+  if (!Number.isInteger(tokenIndex) || tokenIndex < 0 || tokenIndex > 3) throw new Error('Invalid token.')
+  if (!getLegalMoves(state, roll).includes(tokenIndex)) throw new Error('That token cannot move with this roll.')
 
   const updatedTokens: Record<string, number[]> = {}
   for (const gamePlayer of state.players) {
