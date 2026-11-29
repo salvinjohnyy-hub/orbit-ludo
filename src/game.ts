@@ -43,7 +43,7 @@ export const FINISH_POSITION = TRACK_LENGTH + HOME_LENGTH - 1 // 57
 
 // Four-player starts match the four traditional Ludo arms.
 const CLASSIC_STARTS = [50, 11, 24, 37]
-const EIGHT_PLAYER_STARTS = [50, 11, 24, 37, 5, 18, 31, 44]
+const EIGHT_PLAYER_STARTS = [50, 11, 24, 37, 50, 11, 24, 37]
 const STAR_SQUARES = [8, 21, 34, 47]
 
 export function createRoomCode(): string {
@@ -66,8 +66,8 @@ export function createInitialGameState(players: Player[]): GameState {
   }
 
   // Up to four players use the classic start squares. With 5–8 players,
-  // start squares are distributed around the same 52-square loop. They
-  // share the four traditional home lanes in groups of up to two.
+  // additional players share one of the four traditional routes and
+  // finishing lanes. This keeps every route connected to its home lane.
   const starts = activePlayers.length <= 4
     ? CLASSIC_STARTS.slice(0, activePlayers.length)
     : EIGHT_PLAYER_STARTS.slice(0, activePlayers.length)
