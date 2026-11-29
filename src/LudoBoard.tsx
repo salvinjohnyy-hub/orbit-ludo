@@ -10,10 +10,11 @@ type Props = {
 }
 
 const colorMap: Record<PlayerColor, string> = {
-  red: '#e94b55', blue: '#3978df', green: '#25a765', yellow: '#e8b92e',
+  red: '#e53935', blue: '#2878d0', green: '#159447', yellow: '#f2c230',
   purple: '#9856dc', orange: '#ed8734', teal: '#20a7a0', pink: '#df639e'
 }
 
+// 52-square clockwise outer route on a traditional 15 x 15 Ludo board.
 const track: [number, number][] = [
   [1,6],[2,6],[3,6],[4,6],[5,6],[6,5],[6,4],[6,3],[6,2],[6,1],[6,0],
   [7,0],[8,0],[8,1],[8,2],[8,3],[8,4],[8,5],[9,6],[10,6],[11,6],[12,6],[13,6],[14,6],
@@ -27,6 +28,10 @@ const homeLanes: [number, number][][] = [
   [[13,7],[12,7],[11,7],[10,7],[9,7],[8,7]],
   [[7,13],[7,12],[7,11],[7,10],[7,9],[7,8]]
 ]
+
+const laneColors = ['red', 'blue', 'green', 'yellow'] as const
+const starts = [0, 13, 26, 39]
+const starSquares = new Set([8, 21, 34, 47])
 
 const baseTokenCells: [number, number][][] = [
   [[1,1],[3,1],[1,3],[3,3],[2,2],[4,2],[2,4],[4,4]],
@@ -42,9 +47,6 @@ const baseAreas = [
   { x0: 0, x1: 5, y0: 9, y1: 14, color: 'yellow' as PlayerColor }
 ]
 
-const startOffsets = new Set([6, 18, 32, 44])
-const starSquares = new Set([8, 21, 34, 47])
-
 function getLaneIndex(player: GamePlayer, index: number): number {
   return Number.isInteger(player.laneIndex) ? player.laneIndex % 4 : index % 4
 }
@@ -59,7 +61,7 @@ function getTokenCell(player: GamePlayer, index: number, progress: number, token
   return homeLanes[getLaneIndex(player, index)][Math.min(progress - 52, 5)]
 }
 
-function playable(x: number, y: number): boolean {
+function isPlayable(x: number, y: number): boolean {
   const base = (x <= 5 && y <= 5) ||
     (x >= 9 && x <= 14 && y <= 5) ||
     (x >= 9 && x <= 14 && y >= 9 && y <= 14) ||
@@ -85,46 +87,46 @@ export default function LudoBoard({ gameState, playerId, legalMoves, isMyTurn, o
   })
 
   function cellStyle(x: number, y: number): React.CSSProperties {
-    if (!playable(x, y)) return { background: 'transparent', border: '1px solid transparent' }
+    if (!isPlayable(x, y)) return { background: 'transparent', border: 'none' }
 
     let background = '#fff'
-    let border = '1px solid #cbd0d9'
+    let border = '1px solid #aeb5bf'
     const base = baseAreas.find(a => x >= a.x0 && x <= a.x1 && y >= a.y0 && y <= a.y1)
-    if (base) background = `${colorMap[base.color]}35`
+    if (base) {
+      background = colorMap[base.color]
+      border = '1px solid rgba(0,0,0,.12)'
+    }
 
-    const innerBase = (
+    const innerBase =
       (x >= 1 && x <= 4 && y >= 1 && y <= 4) ||
       (x >= 10 && x <= 13 && y >= 1 && y <= 4) ||
       (x >= 10 && x <= 13 && y >= 10 && y <= 13) ||
       (x >= 1 && x <= 4 && y >= 10 && y <= 13)
-    )
     if (innerBase) {
       background = '#fff'
-      border = '1px solid #e5e7eb'
+      border = '1px solid rgba(0,0,0,.13)'
     }
 
     const trackIndex = track.findIndex(([tx, ty]) => tx === x && ty === y)
     if (trackIndex >= 0) {
       background = '#fff'
-      if (startOffsets.has(trackIndex)) {
-        const colorIndex = [6, 18, 32, 44].indexOf(trackIndex)
-        background = ['#e94b55', '#3978df', '#25a765', '#e8b92e'][colorIndex] ?? '#fff'
-      } else if (starSquares.has(trackIndex)) {
-        background = '#fff2c9'
-      }
+      border = '1px solid #aeb5bf'
+      const startIndex = starts.indexOf(trackIndex)
+      if (startIndex >= 0) background = colorMap[laneColors[startIndex]]
+      else if (starSquares.has(trackIndex)) background = '#fff4cc'
     }
 
     homeLanes.forEach((lane, i) => {
       if (lane.some(([lx, ly]) => lx === x && ly === y)) {
-        background = `${['#e94b55', '#3978df', '#25a765', '#e8b92e'][i]}75`
+        background = colorMap[laneColors[i]]
+        border = '1px solid rgba(0,0,0,.13)'
       }
     })
 
+    // Keep the 3 x 3 centre clear; the four-colour finish is drawn above it.
     if (x >= 6 && x <= 8 && y >= 6 && y <= 8) {
-      const laneCell = homeLanes.some(lane => lane.some(([lx, ly]) => lx === x && ly === y))
-      if (x === 7 && y === 7) {
-        background = 'conic-gradient(#e94b55 0 25%, #3978df 25% 50%, #25a765 50% 75%, #e8b92e 75% 100%)'
-      } else if (!laneCell) background = '#f2f3f6'
+      background = '#fff'
+      border = '1px solid #aeb5bf'
     }
     return { background, border }
   }
@@ -135,17 +137,21 @@ export default function LudoBoard({ gameState, playerId, legalMoves, isMyTurn, o
         {Array.from({ length: 225 }, (_, index) => {
           const x = index % 15
           const y = Math.floor(index / 15)
-          const isPlayable = playable(x, y)
+          const playable = isPlayable(x, y)
           const tokens = tokenMap.get(`${x}-${y}`) ?? []
           const trackIndex = track.findIndex(([tx, ty]) => tx === x && ty === y)
           const isStar = trackIndex >= 0 && starSquares.has(trackIndex)
           const isHomeSlot = baseTokenCells.some(cells => cells.some(([sx, sy]) => sx === x && sy === y))
+          const isInnerBase =
+            (x >= 1 && x <= 4 && y >= 1 && y <= 4) ||
+            (x >= 10 && x <= 13 && y >= 1 && y <= 4) ||
+            (x >= 10 && x <= 13 && y >= 10 && y <= 13) ||
+            (x >= 1 && x <= 4 && y >= 10 && y <= 13)
 
           return (
-            <div key={`${x}-${y}`} className="orbit-cell" style={cellStyle(x, y)}>
+            <div key={`${x}-${y}`} className={`orbit-cell${playable ? ' is-playable' : ''}${isInnerBase ? ' is-inner-base' : ''}`} style={cellStyle(x, y)}>
               {isHomeSlot && <span className="orbit-home-slot" />}
               {isStar && <span className="orbit-star">★</span>}
-              {x === 7 && y === 7 && <span className="orbit-center">✦</span>}
               {tokens.map(token => (
                 <button
                   key={`${token.player.id}-${token.tokenIndex}`}
@@ -156,20 +162,23 @@ export default function LudoBoard({ gameState, playerId, legalMoves, isMyTurn, o
                   aria-label={`${token.player.name}, token ${token.tokenIndex + 1}`}
                   style={{
                     background: colorMap[token.player.color],
-                    border: token.clickable ? '2px solid white' : '1px solid white',
-                    boxShadow: token.clickable ? '0 0 0 2px #8b5cf6, 0 2px 5px #0006' : '0 1px 3px #0005',
-                    width: tokens.length > 1 ? '44%' : '76%',
-                    height: tokens.length > 1 ? '44%' : '76%',
+                    border: token.clickable ? '2px solid #fff' : '1px solid #fff',
+                    boxShadow: token.clickable ? '0 0 0 2px #6d35c5, 0 2px 5px #0007' : '0 1px 3px #0006',
+                    width: tokens.length > 1 ? '46%' : '76%',
+                    height: tokens.length > 1 ? '46%' : '76%',
                     cursor: token.clickable ? 'pointer' : 'default'
                   }}
-                >
-                  {token.tokenIndex + 1}
-                </button>
+                >{token.tokenIndex + 1}</button>
               ))}
-              {!isPlayable && null}
             </div>
           )
         })}
+        <div className="orbit-finish" aria-hidden="true">
+          <span className="finish-red" />
+          <span className="finish-blue" />
+          <span className="finish-green" />
+          <span className="finish-yellow" />
+        </div>
       </div>
 
       <div className="orbit-player-strip">
@@ -190,13 +199,19 @@ export default function LudoBoard({ gameState, playerId, legalMoves, isMyTurn, o
       </div>
 
       <style>{`
-        .orbit-board-wrap{width:100%;max-width:650px;margin:12px auto;padding:8px;box-sizing:border-box;border-radius:18px;background:#171b2a}
-        .orbit-board{display:grid;grid-template-columns:repeat(15,minmax(0,1fr));aspect-ratio:1;width:100%;overflow:hidden;border-radius:8px;background:#171b2a;box-shadow:0 10px 28px #0006}
+        .orbit-board-wrap{width:100%;max-width:650px;margin:12px auto;padding:clamp(5px,1.5vw,10px);box-sizing:border-box;border-radius:12px;background:#f4f0e6;border:1px solid #d5cdbb;box-shadow:0 8px 25px #0003}
+        .orbit-board{position:relative;display:grid;grid-template-columns:repeat(15,minmax(0,1fr));grid-template-rows:repeat(15,minmax(0,1fr));aspect-ratio:1;width:100%;overflow:hidden;background:#fff;border:1px solid #59616b;box-sizing:border-box}
         .orbit-cell{min-width:0;min-height:0;display:flex;flex-wrap:wrap;justify-content:center;align-items:center;align-content:center;position:relative;gap:1px;box-sizing:border-box}
-        .orbit-home-slot{position:absolute;width:76%;height:76%;border-radius:50%;background:#fff;border:1px solid #d5d9e2;box-shadow:inset 0 1px 3px #0001}
-        .orbit-token{position:relative;min-width:0;min-height:0;max-width:30px;max-height:30px;border-radius:50%;color:#fff;font-size:clamp(6px,1.3vw,10px);font-weight:900;padding:0;z-index:2;touch-action:manipulation;line-height:1}
-        .orbit-star{position:absolute;color:#c18b19;font-size:clamp(9px,2vw,17px);pointer-events:none;z-index:1}
-        .orbit-center{position:absolute;color:#fff;font-size:clamp(12px,3vw,25px);text-shadow:0 1px 3px #0008;pointer-events:none}
+        .orbit-cell.is-inner-base{margin:0}
+        .orbit-home-slot{position:absolute;width:72%;height:72%;border-radius:50%;background:#fff;border:2px solid #b8bdc5;box-shadow:inset 0 2px 4px #0001,0 1px 2px #0002}
+        .orbit-token{position:relative;min-width:0;min-height:0;max-width:30px;max-height:30px;border-radius:50%;color:#fff;font-size:clamp(6px,1.3vw,10px);font-weight:900;padding:0;z-index:3;touch-action:manipulation;line-height:1}
+        .orbit-star{position:absolute;color:#b78312;font-size:clamp(9px,2vw,17px);pointer-events:none;z-index:1;text-shadow:0 1px #fff}
+        .orbit-finish{position:absolute;left:40%;top:40%;width:20%;height:20%;pointer-events:none;z-index:2;border:1px solid #68717b;box-sizing:border-box}
+        .orbit-finish span{position:absolute;inset:0}
+        .orbit-finish .finish-red{background:#e53935;clip-path:polygon(0 0,0 100%,50% 50%)}
+        .orbit-finish .finish-blue{background:#2878d0;clip-path:polygon(0 0,100% 0,50% 50%)}
+        .orbit-finish .finish-green{background:#159447;clip-path:polygon(100% 0,100% 100%,50% 50%)}
+        .orbit-finish .finish-yellow{background:#f2c230;clip-path:polygon(0 100%,100% 100%,50% 50%)}
         .orbit-player-strip{display:flex;flex-wrap:wrap;gap:7px;justify-content:center;margin-top:12px}
         .orbit-player-card{display:flex;align-items:center;gap:6px;border:1px solid;border-radius:20px;padding:6px 9px;color:white;font-size:11px}
         .orbit-player-card small{font-size:9px;color:#c7c9d5}
