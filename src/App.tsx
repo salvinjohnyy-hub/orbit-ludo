@@ -31,6 +31,7 @@ type PlayerRow = {
   display_name: string
   color: string
   is_spectator: boolean
+  joined_at?: string
 }
 
 type MessageRow = {
@@ -52,6 +53,7 @@ export default function App() {
   const [room, setRoom] = useState('')
   const [roomId, setRoomId] = useState('')
   const [playerId, setPlayerId] = useState('')
+  const [hostPlayerId, setHostPlayerId] = useState('')
   const [players, setPlayers] = useState<Player[]>([])
   const [spectating, setSpectating] = useState(false)
   const [sound, setSound] = useState(true)
@@ -122,13 +124,15 @@ export default function App() {
       await Promise.all([
         supabase
           .from('room_players')
-          .select('id, display_name, color, is_spectator')
-          .eq('room_id', id),
+          .select('id, display_name, color, is_spectator, joined_at')
+          .eq('room_id', id)
+          .order('joined_at', { ascending: true }),
 
         supabase
           .from('room_messages')
           .select('id, display_name, body')
-          .eq('room_id', id),
+          .eq('room_id', id)
+          .order('created_at', { ascending: true }),
 
         supabase
           .from('rooms')
@@ -140,8 +144,11 @@ export default function App() {
     if (playerResult.error) {
       setError(playerResult.error.message)
     } else {
+      const orderedRows = (playerResult.data ?? []) as PlayerRow[]
+      const firstActivePlayer = orderedRows.find(p => !p.is_spectator)
+      setHostPlayerId(firstActivePlayer?.id ?? '')
       setPlayers(
-        (playerResult.data ?? []).map((p: PlayerRow) => ({
+        orderedRows.map((p: PlayerRow) => ({
           id: p.id,
           name: p.display_name,
           color: p.color as PlayerColor,
@@ -270,7 +277,7 @@ export default function App() {
 
       const { data: existing, error: existingError } = await supabase
         .from('room_players')
-        .select('id, display_name, color, is_spectator')
+        .select('id, display_name, color, is_spectator, joined_at')
         .eq('room_id', found.id)
         .eq('display_name', displayName)
         .maybeSingle()
@@ -329,6 +336,11 @@ export default function App() {
   }
 
   async function startGame() {
+    if (playerId !== hostPlayerId) {
+      setError('Only the room host can start the game.')
+      return
+    }
+
     if (activePlayers.length < 2) {
       setError('At least 2 players are needed to start.')
       return
@@ -470,67 +482,55 @@ export default function App() {
     }
   }, [chat, chatOpen])
 
-  // Live room updates.
+  // Live room updates. Database polling is also used as a fallback so
+  // chat delivery does not depend on a Realtime broadcast arriving.
   useEffect(() => {
     if (!roomId) return
 
     let active = true
 
+    const syncMessages = async () => {
+      const { data, error: syncError } = await supabase
+        .from('room_messages')
+        .select('id, display_name, body')
+        .eq('room_id', roomId)
+        .order('created_at', { ascending: false })
+        .limit(150)
+
+      if (!active) return
+      if (syncError) {
+        console.error('Chat sync failed:', syncError.message)
+        return
+      }
+
+      ;((data ?? []) as MessageRow[]).reverse().forEach(receiveMessage)
+    }
+
     const channel = supabase
       .channel(`room-${roomId}`, {
-        config: {
-          broadcast: { self: false }
-        }
+        config: { broadcast: { self: false } }
+      })
+      .on('broadcast', { event: 'new-message' }, payload => {
+        if (active) receiveMessage(payload.payload as MessageRow)
       })
       .on(
-        'broadcast',
-        { event: 'new-message' },
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'room_players', filter: `room_id=eq.${roomId}` },
+        () => { if (active) void loadRoomData(roomId) }
+      )
+      .on(
+        'postgres_changes',
+        { event: 'INSERT', schema: 'public', table: 'room_messages', filter: `room_id=eq.${roomId}` },
+        payload => { if (active) receiveMessage(payload.new as MessageRow) }
+      )
+      .on(
+        'postgres_changes',
+        { event: 'UPDATE', schema: 'public', table: 'rooms', filter: `id=eq.${roomId}` },
         payload => {
           if (!active) return
-          receiveMessage(payload.payload as MessageRow)
-        }
-      )
-      .on(
-        'postgres_changes',
-        {
-          event: '*',
-          schema: 'public',
-          table: 'room_players',
-          filter: `room_id=eq.${roomId}`
-        },
-        () => {
-          void loadRoomData(roomId)
-        }
-      )
-      .on(
-        'postgres_changes',
-        {
-          event: 'INSERT',
-          schema: 'public',
-          table: 'room_messages',
-          filter: `room_id=eq.${roomId}`
-        },
-        payload => {
-          if (!active) return
-          receiveMessage(payload.new as MessageRow)
-        }
-      )
-      .on(
-        'postgres_changes',
-        {
-          event: 'UPDATE',
-          schema: 'public',
-          table: 'rooms',
-          filter: `id=eq.${roomId}`
-        },
-        payload => {
           const updated = payload.new as RoomRow
           setRoomStatus(updated.status)
-
-          if (
-            updated.game_state &&
-            Array.isArray(updated.game_state.players)
-          ) {
+          if (updated.game_state && Array.isArray(updated.game_state.players)) {
             setGameState(updated.game_state)
           } else {
             setGameState(null)
@@ -538,15 +538,19 @@ export default function App() {
         }
       )
       .subscribe(status => {
+        if (status === 'SUBSCRIBED') void syncMessages()
         if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT') {
-          setError('Live connection problem. Check your internet connection.')
+          setError('Live connection problem. Chat will keep checking for new messages.')
         }
       })
 
     channelRef.current = channel
+    void syncMessages()
+    const pollId = window.setInterval(() => { void syncMessages() }, 1800)
 
     return () => {
       active = false
+      window.clearInterval(pollId)
       channelRef.current = null
       void supabase.removeChannel(channel)
     }
@@ -670,7 +674,7 @@ export default function App() {
                 ))}
               </div>
 
-              {roomStatus === 'waiting' && !spectating && (
+              {roomStatus === 'waiting' && !spectating && playerId === hostPlayerId && (
                 <button
                   className="primary"
                   onClick={startGame}
@@ -682,7 +686,7 @@ export default function App() {
 
               <div className="room-note">
                 {roomStatus === 'waiting'
-                  ? 'Waiting for players to join.'
+                  ? (playerId === hostPlayerId ? 'Waiting for players to join.' : 'Waiting for the room host to start the game.')
                   : 'The game is in progress.'}
               </div>
 

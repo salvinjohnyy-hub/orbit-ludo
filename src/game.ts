@@ -1,4 +1,3 @@
-
 export type PlayerColor =
   | 'red'
   | 'blue'
@@ -17,7 +16,12 @@ export type Player = {
 }
 
 export type GamePlayer = Player & {
+  /** Position of this player's start square on the shared 52-square loop. */
   startOffset: number
+  /** One of the four traditional bases/home lanes. Extra players share a lane. */
+  laneIndex: number
+  /** Position in the room's active-player order. */
+  slotIndex: number
 }
 
 export type GameState = {
@@ -29,200 +33,141 @@ export type GameState = {
 }
 
 export const PLAYER_COLORS: PlayerColor[] = [
-  'red',
-  'blue',
-  'green',
-  'yellow',
-  'purple',
-  'orange',
-  'teal',
-  'pink',
+  'red', 'blue', 'green', 'yellow',
+  'purple', 'orange', 'teal', 'pink'
 ]
 
-export const TRACK_LENGTH = 56
+export const TRACK_LENGTH = 52
 export const HOME_LENGTH = 6
-export const FINISH_POSITION = TRACK_LENGTH + HOME_LENGTH
+export const FINISH_POSITION = TRACK_LENGTH + HOME_LENGTH - 1 // 57
 
-export function createRoomCode() {
+// Four-player starts match the four traditional Ludo arms.
+const CLASSIC_STARTS = [50, 11, 24, 37]
+const EIGHT_PLAYER_STARTS = [50, 11, 24, 37, 5, 18, 31, 44]
+const STAR_SQUARES = [8, 21, 34, 47]
+
+export function createRoomCode(): string {
   return Math.random().toString(36).slice(2, 8).toUpperCase()
 }
 
-export function rollDie() {
+export function rollDie(): number {
   return Math.floor(Math.random() * 6) + 1
 }
 
-export function canLeaveHome(roll: number) {
+export function canLeaveHome(roll: number): boolean {
   return roll === 6
 }
 
-export function createInitialGameState(
-  players: Player[]
-): GameState {
-  const activePlayers = players.filter(
-    player => !player.isSpectator
-  )
+export function createInitialGameState(players: Player[]): GameState {
+  const activePlayers = players.filter(player => !player.isSpectator)
 
   if (activePlayers.length < 2 || activePlayers.length > 8) {
     throw new Error('A Ludo game requires 2 to 8 active players.')
   }
 
-  const gamePlayers: GamePlayer[] = activePlayers.map(
-    (player, index) => ({
-      ...player,
-      startOffset: Math.floor(
-        index * TRACK_LENGTH / activePlayers.length
-      ),
-    })
-  )
+  // Up to four players use the classic start squares. With 5–8 players,
+  // start squares are distributed around the same 52-square loop. They
+  // share the four traditional home lanes in groups of up to two.
+  const starts = activePlayers.length <= 4
+    ? CLASSIC_STARTS.slice(0, activePlayers.length)
+    : EIGHT_PLAYER_STARTS.slice(0, activePlayers.length)
+
+  const gamePlayers: GamePlayer[] = activePlayers.map((player, index) => ({
+    ...player,
+    startOffset: starts[index],
+    laneIndex: index % 4,
+    slotIndex: index
+  }))
 
   const tokens: Record<string, number[]> = {}
-
-  for (const player of gamePlayers) {
-    tokens[player.id] = [-1, -1, -1, -1]
-  }
+  for (const player of gamePlayers) tokens[player.id] = [-1, -1, -1, -1]
 
   return {
     players: gamePlayers,
     tokens,
     turnIndex: 0,
     diceValue: null,
-    winnerId: null,
+    winnerId: null
   }
 }
 
-export function getCurrentPlayer(
-  state: GameState
-): GamePlayer | null {
-  if (state.winnerId) return null
-
-  return state.players[state.turnIndex] ?? null
+export function getCurrentPlayer(state: GameState): GamePlayer | null {
+  if (state.winnerId || state.players.length === 0) return null
+  const index = ((state.turnIndex % state.players.length) + state.players.length) % state.players.length
+  return state.players[index] ?? null
 }
 
-export function isSafeSquare(position: number): boolean {
-  return position % 7 === 0
-}
-
-export function getTrackPosition(
-  player: GamePlayer,
-  progress: number
-): number | null {
-  if (progress < 0 || progress >= TRACK_LENGTH) {
-    return null
-  }
-
+export function getTrackPosition(player: GamePlayer, progress: number): number | null {
+  if (progress < 0 || progress >= TRACK_LENGTH) return null
   return (player.startOffset + progress) % TRACK_LENGTH
 }
 
-export function getLegalMoves(
-  state: GameState,
-  roll: number
-): number[] {
+export function isSafeSquare(position: number, players: GamePlayer[] = []): boolean {
+  const normalized = ((position % TRACK_LENGTH) + TRACK_LENGTH) % TRACK_LENGTH
+  return STAR_SQUARES.includes(normalized) ||
+    CLASSIC_STARTS.includes(normalized) ||
+    players.some(player => player.startOffset === normalized)
+}
+
+export function getLegalMoves(state: GameState, roll: number): number[] {
   const player = getCurrentPlayer(state)
+  if (!player || !Number.isInteger(roll) || roll < 1 || roll > 6) return []
 
-  if (!player || roll < 1 || roll > 6) {
-    return []
-  }
-
-  const positions = state.tokens[player.id] ?? []
-
-  return positions
+  return (state.tokens[player.id] ?? [])
     .map((progress, index) => ({ progress, index }))
     .filter(({ progress }) => {
-      if (progress === FINISH_POSITION) {
-        return false
-      }
-
-      if (progress === -1) {
-        return canLeaveHome(roll)
-      }
-
-      return progress + roll <= FINISH_POSITION
+      if (progress === FINISH_POSITION) return false
+      if (progress === -1) return canLeaveHome(roll)
+      return progress >= 0 && progress + roll <= FINISH_POSITION
     })
     .map(({ index }) => index)
 }
 
-export function moveToken(
-  state: GameState,
-  tokenIndex: number,
-  roll: number
-): GameState {
+export function moveToken(state: GameState, tokenIndex: number, roll: number): GameState {
   const player = getCurrentPlayer(state)
-
-  if (!player) {
-    throw new Error('The game has already finished.')
-  }
-
+  if (!player || state.winnerId) throw new Error('The game has already finished.')
   if (!Number.isInteger(tokenIndex) || tokenIndex < 0 || tokenIndex > 3) {
     throw new Error('Invalid token.')
   }
-
-  const legalMoves = getLegalMoves(state, roll)
-
-  if (!legalMoves.includes(tokenIndex)) {
+  if (!getLegalMoves(state, roll).includes(tokenIndex)) {
     throw new Error('That token cannot move with this roll.')
   }
 
-  const updatedTokens = {
-    ...state.tokens,
-    [player.id]: [...state.tokens[player.id]],
+  const updatedTokens: Record<string, number[]> = {}
+  for (const gamePlayer of state.players) {
+    updatedTokens[gamePlayer.id] = [...(state.tokens[gamePlayer.id] ?? [-1, -1, -1, -1])]
   }
 
   const oldProgress = updatedTokens[player.id][tokenIndex]
-
-  const newProgress =
-    oldProgress === -1 ? 0 : oldProgress + roll
-
+  const newProgress = oldProgress === -1 ? 0 : oldProgress + roll
   updatedTokens[player.id][tokenIndex] = newProgress
 
   let captured = false
+  const landedPosition = getTrackPosition(player, newProgress)
 
-  const landedPosition = getTrackPosition(
-    player,
-    newProgress
-  )
-
-  if (
-    landedPosition !== null &&
-    !isSafeSquare(landedPosition)
-  ) {
+  if (landedPosition !== null && !isSafeSquare(landedPosition, state.players)) {
     for (const opponent of state.players) {
       if (opponent.id === player.id) continue
-
-      const opponentTokens = updatedTokens[opponent.id]
-
-      opponentTokens.forEach((opponentProgress, index) => {
-        if (opponentProgress < 0 || opponentProgress >= TRACK_LENGTH) {
-          return
-        }
-
-        const opponentPosition = getTrackPosition(
-          opponent,
-          opponentProgress
-        )
-
-        if (opponentPosition === landedPosition) {
-          opponentTokens[index] = -1
+      updatedTokens[opponent.id].forEach((opponentProgress, opponentTokenIndex) => {
+        if (opponentProgress < 0 || opponentProgress >= TRACK_LENGTH) return
+        if (getTrackPosition(opponent, opponentProgress) === landedPosition) {
+          updatedTokens[opponent.id][opponentTokenIndex] = -1
           captured = true
         }
       })
     }
   }
 
-  const playerHasWon = updatedTokens[player.id].every(
-    position => position === FINISH_POSITION
-  )
-
-  const nextTurn = (
-    roll === 6 || captured
-      ? state.turnIndex
-      : (state.turnIndex + 1) % state.players.length
-  )
+  const playerHasWon = updatedTokens[player.id].every(position => position === FINISH_POSITION)
+  const getsAnotherTurn = roll === 6 || captured
 
   return {
     ...state,
     tokens: updatedTokens,
-    turnIndex: playerHasWon ? state.turnIndex : nextTurn,
+    turnIndex: playerHasWon || getsAnotherTurn
+      ? state.turnIndex
+      : (state.turnIndex + 1) % state.players.length,
     diceValue: null,
-    winnerId: playerHasWon ? player.id : null,
+    winnerId: playerHasWon ? player.id : null
   }
 }
