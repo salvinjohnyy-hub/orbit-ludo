@@ -1,5 +1,10 @@
+
 import React from 'react'
-import type { GameState, GamePlayer, PlayerColor } from './game'
+import type {
+  GameState,
+  GamePlayer,
+  PlayerColor
+} from './game'
 
 type Props = {
   gameState: GameState
@@ -9,214 +14,580 @@ type Props = {
   onTokenClick: (index: number) => void
 }
 
-const colorMap: Record<PlayerColor, string> = {
-  red: '#e53935', blue: '#2878d0', green: '#159447', yellow: '#f2c230',
-  purple: '#9856dc', orange: '#ed8734', teal: '#20a7a0', pink: '#df639e'
+type Cell = {
+  row: number
+  col: number
 }
 
-// 52-square clockwise outer route on a traditional 15 x 15 Ludo board.
-const track: [number, number][] = [
-  [1,6],[2,6],[3,6],[4,6],[5,6],[6,5],[6,4],[6,3],[6,2],[6,1],[6,0],
-  [7,0],[8,0],[8,1],[8,2],[8,3],[8,4],[8,5],[9,6],[10,6],[11,6],[12,6],[13,6],[14,6],
-  [14,7],[14,8],[13,8],[12,8],[11,8],[10,8],[9,8],[8,9],[8,10],[8,11],[8,12],[8,13],[8,14],
-  [7,14],[6,14],[6,13],[6,12],[6,11],[6,10],[6,9],[5,8],[4,8],[3,8],[2,8],[1,8],[0,8],[0,7],[0,6]
-]
-
-const homeLanes: [number, number][][] = [
-  [[1,7],[2,7],[3,7],[4,7],[5,7],[6,7]],
-  [[7,1],[7,2],[7,3],[7,4],[7,5],[7,6]],
-  [[13,7],[12,7],[11,7],[10,7],[9,7],[8,7]],
-  [[7,13],[7,12],[7,11],[7,10],[7,9],[7,8]]
-]
-
-const laneColors = ['red', 'blue', 'green', 'yellow'] as const
-const starts = [0, 13, 26, 39]
-const starSquares = new Set([8, 21, 34, 47])
-
-const baseTokenCells: [number, number][][] = [
-  [[1,1],[3,1],[1,3],[3,3],[2,2],[4,2],[2,4],[4,4]],
-  [[10,1],[12,1],[10,3],[12,3],[11,2],[13,2],[11,4],[13,4]],
-  [[10,10],[12,10],[10,12],[12,12],[11,11],[13,11],[11,13],[13,13]],
-  [[1,10],[3,10],[1,12],[3,12],[2,11],[4,11],[2,13],[4,13]]
-]
-
-const baseAreas = [
-  { x0: 0, x1: 5, y0: 0, y1: 5, color: 'red' as PlayerColor },
-  { x0: 9, x1: 14, y0: 0, y1: 5, color: 'blue' as PlayerColor },
-  { x0: 9, x1: 14, y0: 9, y1: 14, color: 'green' as PlayerColor },
-  { x0: 0, x1: 5, y0: 9, y1: 14, color: 'yellow' as PlayerColor }
-]
-
-function getLaneIndex(player: GamePlayer, index: number): number {
-  return Number.isInteger(player.laneIndex) ? player.laneIndex % 4 : index % 4
+const COLORS: Record<PlayerColor, string> = {
+  red: '#ed444b',
+  blue: '#3284e8',
+  green: '#20a65a',
+  yellow: '#f5c542',
+  purple: '#9859db',
+  orange: '#f28b32',
+  teal: '#16a6a0',
+  pink: '#ed69a8'
 }
 
-function getTokenCell(player: GamePlayer, index: number, progress: number, tokenIndex: number): [number, number] {
-  if (progress < 0) {
-    const lane = getLaneIndex(player, index)
-    const pair = Math.floor((player.slotIndex ?? index) / 4)
-    return baseTokenCells[lane][(pair * 4 + tokenIndex) % 8]
+const PALE: Record<PlayerColor, string> = {
+  red: '#ffe1e2',
+  blue: '#dcecff',
+  green: '#dcf8e6',
+  yellow: '#fff5c9',
+  purple: '#f0e2ff',
+  orange: '#ffead7',
+  teal: '#d9f6f3',
+  pink: '#ffe2f0'
+}
+
+// Traditional clockwise 52-square outer track.
+const TRACK: Cell[] = [
+  { row: 6, col: 1 },
+  { row: 6, col: 2 },
+  { row: 6, col: 3 },
+  { row: 6, col: 4 },
+  { row: 6, col: 5 },
+  { row: 5, col: 6 },
+  { row: 4, col: 6 },
+  { row: 3, col: 6 },
+  { row: 2, col: 6 },
+  { row: 1, col: 6 },
+  { row: 0, col: 6 },
+  { row: 0, col: 7 },
+  { row: 0, col: 8 },
+  { row: 1, col: 8 },
+  { row: 2, col: 8 },
+  { row: 3, col: 8 },
+  { row: 4, col: 8 },
+  { row: 5, col: 8 },
+  { row: 6, col: 9 },
+  { row: 6, col: 10 },
+  { row: 6, col: 11 },
+  { row: 6, col: 12 },
+  { row: 6, col: 13 },
+  { row: 6, col: 14 },
+  { row: 7, col: 14 },
+  { row: 8, col: 14 },
+  { row: 8, col: 13 },
+  { row: 8, col: 12 },
+  { row: 8, col: 11 },
+  { row: 8, col: 10 },
+  { row: 8, col: 9 },
+  { row: 9, col: 8 },
+  { row: 10, col: 8 },
+  { row: 11, col: 8 },
+  { row: 12, col: 8 },
+  { row: 13, col: 8 },
+  { row: 14, col: 8 },
+  { row: 14, col: 7 },
+  { row: 14, col: 6 },
+  { row: 13, col: 6 },
+  { row: 12, col: 6 },
+  { row: 11, col: 6 },
+  { row: 10, col: 6 },
+  { row: 9, col: 6 },
+  { row: 8, col: 5 },
+  { row: 8, col: 4 },
+  { row: 8, col: 3 },
+  { row: 8, col: 2 },
+  { row: 8, col: 1 },
+  { row: 8, col: 0 },
+  { row: 7, col: 0 },
+  { row: 6, col: 0 }
+]
+
+// Six home-lane cells for each traditional colour.
+const HOME_LANES: Record<PlayerColor, Cell[]> = {
+  red: [
+    { row: 7, col: 1 },
+    { row: 7, col: 2 },
+    { row: 7, col: 3 },
+    { row: 7, col: 4 },
+    { row: 7, col: 5 },
+    { row: 7, col: 6 }
+  ],
+  blue: [
+    { row: 1, col: 7 },
+    { row: 2, col: 7 },
+    { row: 3, col: 7 },
+    { row: 4, col: 7 },
+    { row: 5, col: 7 },
+    { row: 6, col: 7 }
+  ],
+  green: [
+    { row: 7, col: 13 },
+    { row: 7, col: 12 },
+    { row: 7, col: 11 },
+    { row: 7, col: 10 },
+    { row: 7, col: 9 },
+    { row: 7, col: 8 }
+  ],
+  yellow: [
+    { row: 13, col: 7 },
+    { row: 12, col: 7 },
+    { row: 11, col: 7 },
+    { row: 10, col: 7 },
+    { row: 9, col: 7 },
+    { row: 8, col: 7 }
+  ],
+  purple: [
+    { row: 7, col: 1 },
+    { row: 7, col: 2 },
+    { row: 7, col: 3 },
+    { row: 7, col: 4 },
+    { row: 7, col: 5 },
+    { row: 7, col: 6 }
+  ],
+  orange: [
+    { row: 1, col: 7 },
+    { row: 2, col: 7 },
+    { row: 3, col: 7 },
+    { row: 4, col: 7 },
+    { row: 5, col: 7 },
+    { row: 6, col: 7 }
+  ],
+  teal: [
+    { row: 7, col: 13 },
+    { row: 7, col: 12 },
+    { row: 7, col: 11 },
+    { row: 7, col: 10 },
+    { row: 7, col: 9 },
+    { row: 7, col: 8 }
+  ],
+  pink: [
+    { row: 13, col: 7 },
+    { row: 12, col: 7 },
+    { row: 11, col: 7 },
+    { row: 10, col: 7 },
+    { row: 9, col: 7 },
+    { row: 8, col: 7 }
+  ]
+}
+
+const BASES: Record<PlayerColor, {
+  row: number
+  col: number
+}> = {
+  red: { row: 9, col: 0 },
+  blue: { row: 0, col: 0 },
+  green: { row: 0, col: 9 },
+  yellow: { row: 9, col: 9 },
+  purple: { row: 9, col: 0 },
+  orange: { row: 0, col: 0 },
+  teal: { row: 0, col: 9 },
+  pink: { row: 9, col: 9 }
+}
+
+const SAFE_SQUARES = [8, 21, 34, 47]
+
+function getTrackCell(
+  player: GamePlayer,
+  progress: number
+): Cell | null {
+  if (progress < 0 || progress >= 52) return null
+
+  const index =
+    (player.startOffset + progress) % 52
+
+  return TRACK[index]
+}
+
+function getHomeCell(
+  player: GamePlayer,
+  progress: number
+): Cell | null {
+  if (progress < 52 || progress > 57) return null
+
+  const lane = HOME_LANES[player.color]
+  return lane[progress - 52] ?? null
+}
+
+function getBaseTokenCell(
+  player: GamePlayer,
+  tokenIndex: number
+): Cell {
+  const base = BASES[player.color]
+
+  // Four normal home positions in the base.
+  const positions = [
+    { row: 1, col: 1 },
+    { row: 1, col: 4 },
+    { row: 4, col: 1 },
+    { row: 4, col: 4 }
+  ]
+
+  const slot = positions[tokenIndex]
+
+  return {
+    row: base.row + slot.row,
+    col: base.col + slot.col
   }
-  if (progress < 52) return track[(player.startOffset + progress) % 52]
-  return homeLanes[getLaneIndex(player, index)][Math.min(progress - 52, 5)]
 }
 
-function isPlayable(x: number, y: number): boolean {
-  const base = (x <= 5 && y <= 5) ||
-    (x >= 9 && x <= 14 && y <= 5) ||
-    (x >= 9 && x <= 14 && y >= 9 && y <= 14) ||
-    (x <= 5 && y >= 9 && y <= 14)
-  return base || (x >= 6 && x <= 8) || (y >= 6 && y <= 8)
+function getLaneColor(color: PlayerColor): PlayerColor {
+  if (color === 'purple') return 'red'
+  if (color === 'orange') return 'blue'
+  if (color === 'teal') return 'green'
+  if (color === 'pink') return 'yellow'
+  return color
 }
 
-export default function LudoBoard({ gameState, playerId, legalMoves, isMyTurn, onTokenClick }: Props) {
-  const tokenMap = new Map<string, { player: GamePlayer; tokenIndex: number; clickable: boolean }[]>()
+function getPlayerCell(
+  player: GamePlayer,
+  progress: number,
+  tokenIndex: number
+): Cell | null {
+  if (progress === -1) {
+    return getBaseTokenCell(player, tokenIndex)
+  }
 
-  gameState.players.forEach((player, index) => {
-    ;(gameState.tokens[player.id] ?? []).forEach((progress, tokenIndex) => {
-      const [x, y] = getTokenCell(player, index, progress, tokenIndex)
-      const key = `${x}-${y}`
-      const list = tokenMap.get(key) ?? []
-      list.push({
+  if (progress >= 52) {
+    return getHomeCell(player, progress)
+  }
+
+  return getTrackCell(player, progress)
+}
+
+export default function LudoBoard({
+  gameState,
+  playerId,
+  legalMoves,
+  isMyTurn,
+  onTokenClick
+}: Props) {
+  const [red, blue, green, yellow] = [
+    'red',
+    'blue',
+    'green',
+    'yellow'
+  ] as PlayerColor[]
+
+  const currentPlayer =
+    gameState.players.find(p => p.id === playerId)
+
+  const rotationByLane: Record<number, number> = {
+    0: 0,
+    1: -90,
+    2: 180,
+    3: 90
+  }
+
+  const rotation = currentPlayer
+    ? rotationByLane[currentPlayer.laneIndex] ?? 0
+    : 0
+
+  const cells: React.ReactNode[] = []
+
+  const tokenLocations = new Map<
+    string,
+    {
+      player: GamePlayer
+      tokenIndex: number
+      progress: number
+    }[]
+  >()
+
+  gameState.players.forEach(player => {
+    const positions = gameState.tokens[player.id] ?? []
+
+    positions.forEach((progress, tokenIndex) => {
+      const cell = getPlayerCell(
+        player,
+        progress,
+        tokenIndex
+      )
+
+      if (!cell) return
+
+      const key = `${cell.row}-${cell.col}`
+      const existing = tokenLocations.get(key) ?? []
+
+      existing.push({
         player,
         tokenIndex,
-        clickable: player.id === playerId && isMyTurn && legalMoves.includes(tokenIndex)
+        progress
       })
-      tokenMap.set(key, list)
+
+      tokenLocations.set(key, existing)
     })
   })
 
-  function cellStyle(x: number, y: number): React.CSSProperties {
-    if (!isPlayable(x, y)) return { background: 'transparent', border: 'none' }
+  const playersByColor = new Map<PlayerColor, GamePlayer[]>()
 
-    let background = '#fff'
-    let border = '1px solid #aeb5bf'
-    const base = baseAreas.find(a => x >= a.x0 && x <= a.x1 && y >= a.y0 && y <= a.y1)
-    if (base) {
-      background = colorMap[base.color]
-      border = '1px solid rgba(0,0,0,.12)'
+  gameState.players.forEach(player => {
+    const existing = playersByColor.get(player.color) ?? []
+    existing.push(player)
+    playersByColor.set(player.color, existing)
+  })
+
+  function getBaseOwner(
+    row: number,
+    col: number
+  ): PlayerColor | null {
+    if (row >= 9 && row <= 14 && col >= 0 && col <= 5) {
+      return red
     }
 
-    const innerBase =
-      (x >= 1 && x <= 4 && y >= 1 && y <= 4) ||
-      (x >= 10 && x <= 13 && y >= 1 && y <= 4) ||
-      (x >= 10 && x <= 13 && y >= 10 && y <= 13) ||
-      (x >= 1 && x <= 4 && y >= 10 && y <= 13)
-    if (innerBase) {
-      background = '#fff'
-      border = '1px solid rgba(0,0,0,.13)'
+    if (row >= 0 && row <= 5 && col >= 0 && col <= 5) {
+      return blue
     }
 
-    const trackIndex = track.findIndex(([tx, ty]) => tx === x && ty === y)
-    if (trackIndex >= 0) {
-      background = '#fff'
-      border = '1px solid #aeb5bf'
-      const startIndex = starts.indexOf(trackIndex)
-      if (startIndex >= 0) background = colorMap[laneColors[startIndex]]
-      else if (starSquares.has(trackIndex)) background = '#fff4cc'
+    if (row >= 0 && row <= 5 && col >= 9 && col <= 14) {
+      return green
     }
 
-    homeLanes.forEach((lane, i) => {
-      if (lane.some(([lx, ly]) => lx === x && ly === y)) {
-        background = colorMap[laneColors[i]]
-        border = '1px solid rgba(0,0,0,.13)'
+    if (row >= 9 && row <= 14 && col >= 9 && col <= 14) {
+      return yellow
+    }
+
+    return null
+  }
+
+  function getHomeLaneOwner(
+    row: number,
+    col: number
+  ): PlayerColor | null {
+    for (const color of [
+      red,
+      blue,
+      green,
+      yellow
+    ]) {
+      const lane = HOME_LANES[color]
+
+      if (lane.some(cell =>
+        cell.row === row && cell.col === col
+      )) {
+        return color
       }
-    })
-
-    // Keep the 3 x 3 centre clear; the four-colour finish is drawn above it.
-    if (x >= 6 && x <= 8 && y >= 6 && y <= 8) {
-      background = '#fff'
-      border = '1px solid #aeb5bf'
     }
-    return { background, border }
+
+    return null
+  }
+
+  function getTrackIndex(
+    row: number,
+    col: number
+  ): number {
+    return TRACK.findIndex(
+      cell => cell.row === row && cell.col === col
+    )
+  }
+
+  function getSafeStar(
+    row: number,
+    col: number
+  ): boolean {
+    const index = getTrackIndex(row, col)
+    return SAFE_SQUARES.includes(index)
+  }
+
+  function getStartColor(
+    row: number,
+    col: number
+  ): PlayerColor | null {
+    const index = getTrackIndex(row, col)
+
+    if (index === 0) return red
+    if (index === 13) return blue
+    if (index === 26) return green
+    if (index === 39) return yellow
+
+    return null
+  }
+
+  function renderTokens(
+    row: number,
+    col: number
+  ) {
+    const key = `${row}-${col}`
+    const tokens = tokenLocations.get(key) ?? []
+
+    return (
+      <div className="board-token-stack">
+        {tokens.map(token => {
+          const isMine =
+            token.player.id === playerId
+
+          const selectable =
+            isMine &&
+            isMyTurn &&
+            legalMoves.includes(token.tokenIndex)
+
+          return (
+            <button
+              type="button"
+              key={`${token.player.id}-${token.tokenIndex}`}
+              className={[
+                'ludo-token',
+                `token-${token.player.color}`,
+                selectable ? 'token-selectable' : '',
+                isMine ? 'token-mine' : '',
+                token.progress === 57 ? 'token-finished' : ''
+              ].join(' ')}
+              style={{
+                background: COLORS[token.player.color],
+                borderColor: '#ffffff',
+                zIndex: selectable ? 20 : 5
+              }}
+              disabled={!selectable}
+              onClick={() => onTokenClick(token.tokenIndex)}
+              title={`${token.player.name} pawn ${token.tokenIndex + 1}`}
+            >
+              <span>{token.tokenIndex + 1}</span>
+            </button>
+          )
+        })}
+      </div>
+    )
+  }
+
+  function renderCell(
+    row: number,
+    col: number
+  ) {
+    const baseOwner = getBaseOwner(row, col)
+    const laneOwner = getHomeLaneOwner(row, col)
+    const trackIndex = getTrackIndex(row, col)
+    const startColor = getStartColor(row, col)
+    const isStar = getSafeStar(row, col)
+
+    const isCentre =
+      row >= 6 && row <= 8 &&
+      col >= 6 && col <= 8
+
+    let className = 'ludo-cell'
+
+    if (trackIndex >= 0) {
+      className += ' track-cell'
+    }
+
+    if (baseOwner) {
+      className += ` base-cell base-${baseOwner}`
+    }
+
+    if (laneOwner) {
+      className += ` lane-cell lane-${laneOwner}`
+    }
+
+    if (isCentre) {
+      className += ' centre-cell'
+    }
+
+    if (isStar) {
+      className += ' safe-cell'
+    }
+
+    if (startColor) {
+      className += ` start-cell start-${startColor}`
+    }
+
+    const playerLabels = baseOwner
+      ? playersByColor.get(baseOwner) ?? []
+      : []
+
+    return (
+      <div
+        key={`${row}-${col}`}
+        className={className}
+        style={{
+          background:
+            baseOwner
+              ? PALE[baseOwner]
+              : laneOwner
+                ? PALE[laneOwner]
+                : undefined
+        }}
+      >
+        {baseOwner &&
+          row === BASES[baseOwner].row + 2 &&
+          col === BASES[baseOwner].col + 2 && (
+            <div className="base-player-label">
+              {playerLabels.map(player => (
+                <span key={player.id}>
+                  {player.name}
+                </span>
+              ))}
+            </div>
+          )}
+
+        {isStar && (
+          <span className="safe-star">★</span>
+        )}
+
+        {startColor && (
+          <span
+            className="start-marker"
+            style={{
+              background: COLORS[startColor]
+            }}
+          />
+        )}
+
+        {isCentre && (
+          <div className="centre-triangle">
+            <div className="centre-triangle-red" />
+            <div className="centre-triangle-blue" />
+            <div className="centre-triangle-green" />
+            <div className="centre-triangle-yellow" />
+          </div>
+        )}
+
+        {renderTokens(row, col)}
+      </div>
+    )
+  }
+
+  for (let row = 0; row < 15; row++) {
+    for (let col = 0; col < 15; col++) {
+      cells.push(renderCell(row, col))
+    }
   }
 
   return (
-    <div className="orbit-board-wrap">
-      <div className="orbit-board" aria-label="Traditional cross-shaped Ludo board">
-        {Array.from({ length: 225 }, (_, index) => {
-          const x = index % 15
-          const y = Math.floor(index / 15)
-          const playable = isPlayable(x, y)
-          const tokens = tokenMap.get(`${x}-${y}`) ?? []
-          const trackIndex = track.findIndex(([tx, ty]) => tx === x && ty === y)
-          const isStar = trackIndex >= 0 && starSquares.has(trackIndex)
-          const isHomeSlot = baseTokenCells.some(cells => cells.some(([sx, sy]) => sx === x && sy === y))
-          const isInnerBase =
-            (x >= 1 && x <= 4 && y >= 1 && y <= 4) ||
-            (x >= 10 && x <= 13 && y >= 1 && y <= 4) ||
-            (x >= 10 && x <= 13 && y >= 10 && y <= 13) ||
-            (x >= 1 && x <= 4 && y >= 10 && y <= 13)
+    <div className="ludo-board-container">
+      <div className="board-player-labels">
+        {gameState.players.map(player => (
+          <div
+            className={`board-player-label ${player.id === playerId ? 'board-player-self' : ''}`}
+            key={player.id}
+          >
+            <span
+              className="board-player-dot"
+              style={{
+                background: COLORS[player.color]
+              }}
+            />
+            <span>{player.name}</span>
+            {player.id === playerId && (
+              <span className="board-you-label">YOU</span>
+            )}
+          </div>
+        ))}
+      </div>
 
-          return (
-            <div key={`${x}-${y}`} className={`orbit-cell${playable ? ' is-playable' : ''}${isInnerBase ? ' is-inner-base' : ''}`} style={cellStyle(x, y)}>
-              {isHomeSlot && <span className="orbit-home-slot" />}
-              {isStar && <span className="orbit-star">★</span>}
-              {tokens.map(token => (
-                <button
-                  key={`${token.player.id}-${token.tokenIndex}`}
-                  type="button"
-                  className="orbit-token"
-                  disabled={!token.clickable}
-                  onClick={() => onTokenClick(token.tokenIndex)}
-                  aria-label={`${token.player.name}, token ${token.tokenIndex + 1}`}
-                  style={{
-                    background: colorMap[token.player.color],
-                    border: token.clickable ? '2px solid #fff' : '1px solid #fff',
-                    boxShadow: token.clickable ? '0 0 0 2px #6d35c5, 0 2px 5px #0007' : '0 1px 3px #0006',
-                    width: tokens.length > 1 ? '46%' : '76%',
-                    height: tokens.length > 1 ? '46%' : '76%',
-                    cursor: token.clickable ? 'pointer' : 'default'
-                  }}
-                >{token.tokenIndex + 1}</button>
-              ))}
-            </div>
-          )
-        })}
-        <div className="orbit-finish" aria-hidden="true">
-          <span className="finish-red" />
-          <span className="finish-blue" />
-          <span className="finish-green" />
-          <span className="finish-yellow" />
+      <div className="ludo-board-frame">
+        <div
+          className="ludo-grid"
+          style={{
+            transform: `rotate(${rotation}deg)`
+          }}
+        >
+          {cells}
         </div>
       </div>
 
-      <div className="orbit-player-strip">
-        {gameState.players.map((player, index) => {
-          const current = player.id === gameState.players[gameState.turnIndex % gameState.players.length]?.id
-          return (
-            <div key={player.id} className="orbit-player-card" style={{
-              borderColor: colorMap[player.color],
-              background: current ? '#292d43' : '#171b2a'
-            }}>
-              <span className="orbit-player-dot" style={{ background: colorMap[player.color] }} />
-              <span>{player.name}</span>
-              {current && <small>TURN</small>}
-              {gameState.players.length > 4 && <small>LANE {getLaneIndex(player, index) + 1}</small>}
-            </div>
-          )
-        })}
+      <div className="board-legend">
+        <span>
+          <span className="legend-star">★</span>
+          Safe square
+        </span>
+        <span>
+          <span className="legend-dot" />
+          Your selectable pawns glow
+        </span>
       </div>
-
-      <style>{`
-        .orbit-board-wrap{width:100%;max-width:650px;margin:12px auto;padding:clamp(5px,1.5vw,10px);box-sizing:border-box;border-radius:12px;background:#f4f0e6;border:1px solid #d5cdbb;box-shadow:0 8px 25px #0003}
-        .orbit-board{position:relative;display:grid;grid-template-columns:repeat(15,minmax(0,1fr));grid-template-rows:repeat(15,minmax(0,1fr));aspect-ratio:1;width:100%;overflow:hidden;background:#fff;border:1px solid #59616b;box-sizing:border-box}
-        .orbit-cell{min-width:0;min-height:0;display:flex;flex-wrap:wrap;justify-content:center;align-items:center;align-content:center;position:relative;gap:1px;box-sizing:border-box}
-        .orbit-cell.is-inner-base{margin:0}
-        .orbit-home-slot{position:absolute;width:72%;height:72%;border-radius:50%;background:#fff;border:2px solid #b8bdc5;box-shadow:inset 0 2px 4px #0001,0 1px 2px #0002}
-        .orbit-token{position:relative;min-width:0;min-height:0;max-width:30px;max-height:30px;border-radius:50%;color:#fff;font-size:clamp(6px,1.3vw,10px);font-weight:900;padding:0;z-index:3;touch-action:manipulation;line-height:1}
-        .orbit-star{position:absolute;color:#b78312;font-size:clamp(9px,2vw,17px);pointer-events:none;z-index:1;text-shadow:0 1px #fff}
-        .orbit-finish{position:absolute;left:40%;top:40%;width:20%;height:20%;pointer-events:none;z-index:2;border:1px solid #68717b;box-sizing:border-box}
-        .orbit-finish span{position:absolute;inset:0}
-        .orbit-finish .finish-red{background:#e53935;clip-path:polygon(0 0,0 100%,50% 50%)}
-        .orbit-finish .finish-blue{background:#2878d0;clip-path:polygon(0 0,100% 0,50% 50%)}
-        .orbit-finish .finish-green{background:#159447;clip-path:polygon(100% 0,100% 100%,50% 50%)}
-        .orbit-finish .finish-yellow{background:#f2c230;clip-path:polygon(0 100%,100% 100%,50% 50%)}
-        .orbit-player-strip{display:flex;flex-wrap:wrap;gap:7px;justify-content:center;margin-top:12px}
-        .orbit-player-card{display:flex;align-items:center;gap:6px;border:1px solid;border-radius:20px;padding:6px 9px;color:white;font-size:11px}
-        .orbit-player-card small{font-size:9px;color:#c7c9d5}
-        .orbit-player-dot{width:9px;height:9px;border-radius:50%;flex:none}
-      `}</style>
     </div>
   )
 }
