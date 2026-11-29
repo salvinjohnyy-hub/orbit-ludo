@@ -506,6 +506,32 @@ export default function App() {
       ;((data ?? []) as MessageRow[]).reverse().forEach(receiveMessage)
     }
 
+    // Keep the lobby player list fresh even when Supabase Realtime
+    // notifications are delayed or unavailable on one of the browsers.
+    const syncRoomPlayers = async () => {
+      const { data, error: playersError } = await supabase
+        .from('room_players')
+        .select('id, display_name, color, is_spectator, joined_at')
+        .eq('room_id', roomId)
+        .order('joined_at', { ascending: true })
+
+      if (!active) return
+      if (playersError) {
+        console.error('Lobby player sync failed:', playersError.message)
+        return
+      }
+
+      const rows = (data ?? []) as PlayerRow[]
+      const firstActivePlayer = rows.find(player => !player.is_spectator)
+      setHostPlayerId(firstActivePlayer?.id ?? '')
+      setPlayers(rows.map(player => ({
+        id: player.id,
+        name: player.display_name,
+        color: player.color as PlayerColor,
+        isSpectator: player.is_spectator
+      })))
+    }
+
     const channel = supabase
       .channel(`room-${roomId}`, {
         config: { broadcast: { self: false } }
@@ -516,7 +542,7 @@ export default function App() {
       .on(
         'postgres_changes',
         { event: '*', schema: 'public', table: 'room_players', filter: `room_id=eq.${roomId}` },
-        () => { if (active) void loadRoomData(roomId) }
+        () => { if (active) void syncRoomPlayers() }
       )
       .on(
         'postgres_changes',
@@ -546,7 +572,11 @@ export default function App() {
 
     channelRef.current = channel
     void syncMessages()
-    const pollId = window.setInterval(() => { void syncMessages() }, 1800)
+    void syncRoomPlayers()
+    const pollId = window.setInterval(() => {
+      void syncMessages()
+      void syncRoomPlayers()
+    }, 1800)
 
     return () => {
       active = false
@@ -719,7 +749,7 @@ export default function App() {
         >
           <div className="section-head">
             <div>
-              <span className="eyebrow">LIVE GAME · ROOM {room}</span>
+              <spanclassName="eyebrow">LIVE GAME · ROOM {room}</span>
               <h2>Orbit Ludo table</h2>
             </div>
 
@@ -955,4 +985,4 @@ export default function App() {
       )}
     </main>
   )
-}
+      }
