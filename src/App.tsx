@@ -375,7 +375,7 @@ export default function App() {
       }
 
       let existing: { id: string; display_name: string; color: string; is_spectator: boolean; reconnect_token: string | null } | null = null
-      if (savedSession?.roomId === found.id && savedSession.token && savedSession.playerId) {
+      if (savedSession && savedSession.roomId === found.id && savedSession.token && savedSession.playerId) {
         const { data: existingRow, error: existingError } = await supabase
           .from('room_players')
           .select('id, display_name, color, is_spectator, reconnect_token')
