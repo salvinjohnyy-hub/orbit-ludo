@@ -29,6 +29,7 @@ export type GameState = {
   turnIndex: number
   diceValue: number | null
   winnerId: string | null
+  turnStartedAt: number
 
   // Multiplayer turn information
   missedTurns: Record<string, number>
@@ -42,6 +43,7 @@ export type GameState = {
     to: number
     capturedPlayerId?: string
     capturedTokenIndex?: number
+    capturedTokens?: Array<{ playerId: string; tokenIndex: number; from: number }>
     timestamp: number
   }
 
@@ -129,15 +131,22 @@ export function createInitialGameState(players: Player[]): GameState {
     throw new Error('A Ludo game requires 2 to 8 active players.')
   }
 
-  const starts = activePlayers.length <= 4
-    ? CLASSIC_STARTS
-    : EIGHT_PLAYER_STARTS
+  const routeByColor: Record<PlayerColor, { start: number; lane: number }> = {
+    red: { start: 0, lane: 0 },
+    purple: { start: 0, lane: 0 },
+    blue: { start: 13, lane: 1 },
+    orange: { start: 13, lane: 1 },
+    green: { start: 26, lane: 2 },
+    teal: { start: 26, lane: 2 },
+    yellow: { start: 39, lane: 3 },
+    pink: { start: 39, lane: 3 }
+  }
 
   const gamePlayers: GamePlayer[] = activePlayers.map(
     (player, index) => ({
       ...player,
-      startOffset: starts[index],
-      laneIndex: index % 4,
+      startOffset: routeByColor[player.color].start,
+      laneIndex: routeByColor[player.color].lane,
       slotIndex: index
     })
   )
@@ -163,6 +172,7 @@ export function createInitialGameState(players: Player[]): GameState {
     turnIndex: 0,
     diceValue: null,
     winnerId: null,
+    turnStartedAt: Date.now(),
     missedTurns,
     botControlled: [],
     finishedPlayers: []
@@ -239,7 +249,9 @@ export function isSafeSquare(
   return (
     STAR_SQUARES.includes(normalized) ||
     players.some(
-      player => player.startOffset === normalized
+      player =>
+        player.startOffset === normalized ||
+        (player.startOffset + 1) % TRACK_LENGTH === normalized
     )
   )
 }
@@ -291,10 +303,8 @@ export function canRollAgain(
 export function getNextTurnIndex(
   state: GameState
 ): number {
-  return (
-    (state.turnIndex + 1) %
-    state.players.length
-  )
+  if (state.players.length === 0) return 0
+  return (state.turnIndex + 1) % state.players.length
 }
 
 export function recordMissedTurn(
@@ -416,6 +426,7 @@ export function moveToken(
   let captured = false
   let capturedPlayerId: string | undefined
   let capturedTokenIndex: number | undefined
+  const capturedTokens: Array<{ playerId: string; tokenIndex: number; from: number }> = []
 
   const landedPosition =
     getTrackPosition(player, newProgress)
@@ -448,6 +459,11 @@ export function moveToken(
           ) {
             updatedTokens[opponent.id][opponentIndex] =
               HOME_POSITION
+            capturedTokens.push({
+              playerId: opponent.id,
+              tokenIndex: opponentIndex,
+              from: opponentProgress
+            })
 
             captured = true
             capturedPlayerId = opponent.id
@@ -482,6 +498,7 @@ export function moveToken(
     winnerId: playerHasWon
       ? player.id
       : null,
+    turnStartedAt: Date.now(),
     missedTurns,
     lastMove: {
       playerId: player.id,
@@ -490,6 +507,7 @@ export function moveToken(
       to: newProgress,
       capturedPlayerId,
       capturedTokenIndex,
+      capturedTokens,
       timestamp: Date.now()
     }
   }
@@ -554,7 +572,8 @@ export function skipTurn(
   return {
     ...state,
     diceValue: null,
-    turnIndex: getNextTurnIndex(state)
+    turnIndex: getNextTurnIndex(state),
+    turnStartedAt: Date.now()
   }
 }
 

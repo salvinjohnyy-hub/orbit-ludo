@@ -9,6 +9,7 @@ import {
   Dice5,
   Dice6,
   MessageCircle,
+  Maximize,
   Plus,
   Users,
   Volume2,
@@ -25,7 +26,6 @@ import {
   PLAYER_COLORS,
   rollDie,
   recordMissedTurn,
-  resetMissedTurns,
   skipTurn,
   setDiceValue,
   reclaimPlayer,
@@ -62,6 +62,7 @@ type RoomRow = {
   code: string
   status: string
   game_state: GameState | null
+  host_player_id?: string | null
 }
 
 const DICE_ICONS = [
@@ -181,7 +182,7 @@ export default function App() {
 
         supabase
           .from('rooms')
-          .select('id, code, status, game_state')
+          .select('id, code, status, game_state, host_player_id')
           .eq('id', id)
           .single()
       ])
@@ -193,7 +194,11 @@ export default function App() {
     const rows = (playerResult.data ?? []) as PlayerRow[]
     const firstActivePlayer = rows.find(player => !player.is_spectator)
 
-    setHostPlayerId(firstActivePlayer?.id ?? '')
+    const storedHostId = (roomResult.data as RoomRow).host_player_id
+    const validHostId = storedHostId && rows.some(player => player.id === storedHostId && !player.is_spectator)
+      ? storedHostId
+      : firstActivePlayer?.id ?? ''
+    setHostPlayerId(validHostId)
 
     setPlayers(rows.map(player => ({
       id: player.id,
@@ -239,6 +244,38 @@ export default function App() {
     setRoomStatus(status)
   }
 
+  function playSound(frequency = 520, duration = 0.08) {
+    if (!sound) return
+    try {
+      const AudioContextClass = window.AudioContext || (window as Window & { webkitAudioContext?: typeof AudioContext }).webkitAudioContext
+      if (!AudioContextClass) return
+      const context = new AudioContextClass()
+      const oscillator = context.createOscillator()
+      const gain = context.createGain()
+      oscillator.type = 'sine'
+      oscillator.frequency.value = frequency
+      gain.gain.setValueAtTime(0.055, context.currentTime)
+      gain.gain.exponentialRampToValueAtTime(0.001, context.currentTime + duration)
+      oscillator.connect(gain)
+      gain.connect(context.destination)
+      oscillator.start()
+      oscillator.stop(context.currentTime + duration)
+      oscillator.onended = () => { void context.close() }
+    } catch (caught) {
+      console.debug('Sound is unavailable:', caught)
+    }
+  }
+
+  async function toggleFullscreen() {
+    try {
+      if (document.fullscreenElement) await document.exitFullscreen()
+      else await document.documentElement.requestFullscreen()
+    } catch (caught) {
+      console.error(caught)
+      setError('Fullscreen is not available in this browser.')
+    }
+  }
+
   async function createGame() {
     if (busy) return
 
@@ -277,12 +314,19 @@ export default function App() {
 
       if (playerError) throw playerError
 
+      const { error: hostError } = await supabase
+        .from('rooms')
+        .update({ host_player_id: newPlayer.id })
+        .eq('id', created.id)
+      if (hostError) throw hostError
+
       setRoom(created.code)
       setRoomCode(created.code)
       setRoomId(created.id)
       setPlayerId(newPlayer.id)
       setReconnectToken(token)
       reconnectTokenRef.current = token
+      localStorage.setItem('orbit_ludo_session', JSON.stringify({ roomId: created.id, roomCode: created.code, playerId: newPlayer.id, token }))
       setRoomStatus(created.status)
       setSpectating(false)
 
@@ -323,14 +367,25 @@ export default function App() {
       if (findError) throw findError
       if (!found) throw new Error('Room not found. Check the code.')
 
-      const { data: existing, error: existingError } = await supabase
-        .from('room_players')
-        .select('id, display_name, color, is_spectator, reconnect_token')
-        .eq('room_id', found.id)
-        .eq('display_name', displayName)
-        .maybeSingle()
+      let savedSession: { roomId?: string; roomCode?: string; playerId?: string; token?: string } | null = null
+      try {
+        savedSession = JSON.parse(localStorage.getItem('orbit_ludo_session') || 'null')
+      } catch {
+        savedSession = null
+      }
 
-      if (existingError) throw existingError
+      let existing: { id: string; display_name: string; color: string; is_spectator: boolean; reconnect_token: string | null } | null = null
+      if (savedSession?.roomId === found.id && savedSession.token && savedSession.playerId) {
+        const { data: existingRow, error: existingError } = await supabase
+          .from('room_players')
+          .select('id, display_name, color, is_spectator, reconnect_token')
+          .eq('room_id', found.id)
+          .eq('id', savedSession.playerId)
+          .eq('reconnect_token', savedSession.token)
+          .maybeSingle()
+        if (existingError) throw existingError
+        existing = existingRow
+      }
 
       let joinedPlayerId = ''
       let isSpectator = false
@@ -352,20 +407,23 @@ export default function App() {
 
         if (reconnectError) throw reconnectError
       } else {
-        const { count, error: countError } = await supabase
+        const { data: existingPlayers, error: countError } = await supabase
           .from('room_players')
-          .select('id', { count: 'exact', head: true })
+          .select('color')
           .eq('room_id', found.id)
           .eq('is_spectator', false)
 
         if (countError) throw countError
+        const count = existingPlayers?.length ?? 0
 
         isSpectator = found.status !== 'waiting'
 
-        if (!isSpectator && (count ?? 0) >= 8) {
+        if (!isSpectator && count >= 8) {
           throw new Error('This room already has 8 players.')
         }
 
+        const usedColors = new Set((existingPlayers ?? []).map(row => row.color))
+        const assignedColor = PLAYER_COLORS.find(color => !usedColors.has(color)) ?? PLAYER_COLORS[count % PLAYER_COLORS.length]
         token = makeReconnectToken()
 
         const { data: inserted, error: insertError } = await supabase
@@ -373,7 +431,7 @@ export default function App() {
           .insert({
             room_id: found.id,
             display_name: displayName,
-            color: PLAYER_COLORS[(count ?? 0) % PLAYER_COLORS.length],
+            color: assignedColor,
             is_spectator: isSpectator,
             is_connected: true,
             last_seen_at: new Date().toISOString(),
@@ -392,6 +450,7 @@ export default function App() {
       setPlayerId(joinedPlayerId)
       setReconnectToken(token)
       reconnectTokenRef.current = token
+      localStorage.setItem('orbit_ludo_session', JSON.stringify({ roomId: found.id, roomCode: found.code, playerId: joinedPlayerId, token }))
       setRoomStatus(found.status)
       setSpectating(isSpectator)
 
@@ -443,6 +502,7 @@ export default function App() {
 
     actionLockRef.current = true
     setRolling(true)
+    playSound(330, 0.12)
 
     try {
       for (let i = 0; i < 10; i++) {
@@ -452,6 +512,7 @@ export default function App() {
 
       const value = rollDie()
       setDisplayDie(value)
+      playSound(430 + value * 55, 0.16)
 
       const nextState = setDiceValue(gameState, value)
       await saveGameState(nextState)
@@ -461,10 +522,7 @@ export default function App() {
       if (possibleMoves.length === 0) {
         window.setTimeout(async () => {
           try {
-            const skipped = recordMissedTurn(
-              skipTurn(nextState),
-              currentPlayer?.id ?? ''
-            )
+            const skipped = skipTurn(nextState)
             await saveGameState(skipped)
             turnStartedAtRef.current = Date.now()
           } catch (caught) {
@@ -513,6 +571,8 @@ export default function App() {
       )
 
       await saveGameState(nextState)
+      if (nextState.lastMove?.capturedTokens?.length) playSound(190, 0.24)
+      if (nextState.winnerId) playSound(880, 0.5)
 
       turnStartedAtRef.current = Date.now()
       setSecondsLeft(15)
@@ -578,6 +638,13 @@ export default function App() {
           last_seen_at: new Date().toISOString()
         })
         .eq('id', playerId)
+
+      if (isHost) {
+        const nextHost = activePlayers.find(player => player.id !== playerId)
+        await supabase.from('rooms')
+          .update({ host_player_id: nextHost?.id ?? null })
+          .eq('id', roomId)
+      }
     } catch (caught) {
       console.error(caught)
     }
@@ -591,6 +658,7 @@ export default function App() {
     setPlayerId('')
     setReconnectToken('')
     reconnectTokenRef.current = ''
+    localStorage.removeItem('orbit_ludo_session')
     setHostPlayerId('')
     setPlayers([])
     setChat([])
@@ -615,33 +683,52 @@ export default function App() {
   }
 
   async function handleBotTurn() {
-    if (!gameState || !currentPlayer || !roomId) return
-    if (gameState.winnerId) return
+    if (!gameState || !currentPlayer || !roomId || !isHost) return
+    if (gameState.winnerId || actionLockRef.current) return
+    if (!gameState.botControlled.includes(currentPlayer.id)) return
 
-    const playerIdForBot = currentPlayer.id
-    const missed = gameState.missedTurns[playerIdForBot] ?? 0
-
-    if (missed < BOT_MISSED_TURN_LIMIT) return
-
-    let nextState = reclaimPlayer(gameState, playerIdForBot)
-
-    const value = rollDie()
-    nextState = setDiceValue(nextState, value)
-
-    const moves = getLegalMoves(nextState, value)
-
-    if (moves.length > 0) {
-      const chosenMove = moves[Math.floor(Math.random() * moves.length)]
-      nextState = moveToken(nextState, chosenMove, value)
-    } else {
-      nextState = skipTurn(nextState)
-    }
-
+    actionLockRef.current = true
     try {
+      const botPlayerId = currentPlayer.id
+      const value = gameState.diceValue ?? rollDie()
+      let nextState = gameState.diceValue === null
+        ? setDiceValue(gameState, value)
+        : gameState
+      const moves = getLegalMoves(nextState, value)
+
+      if (moves.length > 0) {
+        // Score legal moves: captures and finishing a pawn are preferred.
+        const candidates = moves.map(index => {
+          const candidateState = moveToken(nextState, index, value)
+          const movedPawn = candidateState.tokens[botPlayerId]?.[index] ?? 0
+          const captures = candidateState.lastMove?.capturedTokens?.length ?? 0
+          const finishes = movedPawn === 57 ? 1 : 0
+          return {
+            state: candidateState,
+            score: captures * 100 + finishes * 80 + movedPawn * 0.15 + Math.random() * 4
+          }
+        })
+        candidates.sort((a, b) => b.score - a.score)
+        nextState = candidates[0].state
+      } else {
+        nextState = skipTurn(nextState)
+      }
+
+      // Do not call reclaimPlayer here. Bot ownership persists until the player
+      // explicitly reclaims their seat.
+      if (!nextState.botControlled.includes(botPlayerId)) {
+        nextState = {
+          ...nextState,
+          botControlled: [...nextState.botControlled, botPlayerId]
+        }
+      }
+
       await saveGameState(nextState)
-      turnStartedAtRef.current = Date.now()
     } catch (caught) {
       console.error('Bot turn failed:', caught)
+      setError('The automatic player could not complete its turn.')
+    } finally {
+      actionLockRef.current = false
     }
   }
 
@@ -659,8 +746,10 @@ export default function App() {
       )
 
       if (nextState.botControlled.includes(timedOutPlayerId)) {
-        const value = rollDie()
-        nextState = setDiceValue(nextState, value)
+        const value = nextState.diceValue ?? rollDie()
+        if (nextState.diceValue === null) {
+          nextState = setDiceValue(nextState, value)
+        }
 
         const moves = getLegalMoves(nextState, value)
 
@@ -696,6 +785,38 @@ export default function App() {
     }
   }
 
+
+  async function transferHost(nextHostId: string) {
+    if (!roomId || !isHost || !nextHostId) return
+    try {
+      const { error: updateError } = await supabase
+        .from('rooms')
+        .update({ host_player_id: nextHostId })
+        .eq('id', roomId)
+      if (updateError) throw updateError
+      setHostPlayerId(nextHostId)
+    } catch (caught) {
+      console.error(caught)
+      setError('Could not transfer host ownership.')
+    }
+  }
+
+  async function kickPlayer(targetId: string) {
+    if (!roomId || !isHost || targetId === playerId || roomStatus !== 'waiting') return
+    try {
+      const { error: deleteError } = await supabase
+        .from('room_players')
+        .delete()
+        .eq('id', targetId)
+        .eq('room_id', roomId)
+      if (deleteError) throw deleteError
+      await loadRoomData(roomId)
+    } catch (caught) {
+      console.error(caught)
+      setError('Could not remove that player.')
+    }
+  }
+
   useEffect(() => {
     chatOpenRef.current = chatOpen
   }, [chatOpen])
@@ -703,6 +824,56 @@ export default function App() {
   useEffect(() => {
     chatEndRef.current?.scrollIntoView({ behavior: 'smooth' })
   }, [chat])
+
+  useEffect(() => {
+    let cancelled = false
+    const restoreSession = async () => {
+      let saved: { roomId?: string; roomCode?: string; playerId?: string; token?: string } | null = null
+      try {
+        saved = JSON.parse(localStorage.getItem('orbit_ludo_session') || 'null')
+      } catch {
+        localStorage.removeItem('orbit_ludo_session')
+      }
+      if (!saved?.roomId || !saved.playerId || !saved.token) return
+      try {
+        const { data: row, error: playerError } = await supabase
+          .from('room_players')
+          .select('id, display_name, is_spectator')
+          .eq('id', saved.playerId)
+          .eq('room_id', saved.roomId)
+          .eq('reconnect_token', saved.token)
+          .maybeSingle()
+        if (playerError) throw playerError
+        if (!row || cancelled) return
+        const { data: roomRow, error: roomError } = await supabase
+          .from('rooms')
+          .select('id, code, status')
+          .eq('id', saved.roomId)
+          .maybeSingle()
+        if (roomError) throw roomError
+        if (!roomRow || cancelled) return
+        await supabase.from('room_players').update({
+          is_connected: true,
+          last_seen_at: new Date().toISOString()
+        }).eq('id', row.id)
+        if (cancelled) return
+        setName(row.display_name)
+        setRoom(roomRow.code)
+        setRoomCode(roomRow.code)
+        setRoomId(roomRow.id)
+        setPlayerId(row.id)
+        setReconnectToken(saved.token)
+        reconnectTokenRef.current = saved.token
+        setRoomStatus(roomRow.status)
+        setSpectating(row.is_spectator)
+        await loadRoomData(roomRow.id)
+      } catch (caught) {
+        console.error('Session restore failed:', caught)
+      }
+    }
+    void restoreSession()
+    return () => { cancelled = true }
+  }, [])
 
   useEffect(() => {
     const params = new URLSearchParams(window.location.search)
@@ -795,10 +966,16 @@ export default function App() {
   }, [roomId, playerId])
 
   useEffect(() => {
+    if (gameState?.lastRoll?.value) {
+      setDisplayDie(gameState.lastRoll.value)
+    }
+  }, [gameState?.lastRoll?.timestamp])
+
+  useEffect(() => {
     if (!isPlaying || !gameState || !currentPlayer) return
 
     const interval = window.setInterval(() => {
-      const elapsed = Date.now() - turnStartedAtRef.current
+      const elapsed = Date.now() - (gameState.turnStartedAt || turnStartedAtRef.current)
       const remaining = Math.max(
         0,
         Math.ceil((TURN_DURATION_MS - elapsed) / 1000)
@@ -865,10 +1042,8 @@ export default function App() {
         )}
 
         {!roomId ? (
-          <div className="home-layout">
-            <section className="panel">
-              <h2 className="panel-title">Play Ludo</h2>
-
+          <div className="home-layout home-screen">
+            <section className="panel home-card">
               <div className="form-group">
                 <label className="form-label">Your name</label>
                 <input
@@ -919,32 +1094,7 @@ export default function App() {
               </div>
             </section>
 
-            <section className="panel">
-              <h2 className="panel-title">How to play</h2>
-              <div className="player-list">
-                <div className="player-row">
-                  <div className="player-avatar" style={{ background: '#ed444b' }}>1</div>
-                  <div className="player-info">
-                    <div className="player-name">Create or join</div>
-                    <div className="player-meta">Play with friends using a room code</div>
-                  </div>
-                </div>
-                <div className="player-row">
-                  <div className="player-avatar" style={{ background: '#3284e8' }}>2</div>
-                  <div className="player-info">
-                    <div className="player-name">Roll a six</div>
-                    <div className="player-meta">Bring your pawns out of home</div>
-                  </div>
-                </div>
-                <div className="player-row">
-                  <div className="player-avatar" style={{ background: '#20a65a' }}>3</div>
-                  <div className="player-info">
-                    <div className="player-name">Race to the centre</div>
-                    <div className="player-meta">Capture opponents and finish all four pawns</div>
-                  </div>
-                </div>
-              </div>
-            </section>
+
           </div>
         ) : (
           <>
@@ -989,6 +1139,14 @@ export default function App() {
                 >
                   <Copy size={16} />
                   Invite
+                </button>
+                <button
+                  type="button"
+                  className="button button-secondary"
+                  onClick={() => void toggleFullscreen()}
+                  aria-label="Toggle fullscreen"
+                >
+                  <Maximize size={16} />
                 </button>
                 <button
                   type="button"
@@ -1060,6 +1218,12 @@ export default function App() {
                         {player.id === hostPlayerId && (
                           <span className="status-pill">HOST</span>
                         )}
+                        {isHost && player.id !== playerId && (
+                          <div className="host-player-actions">
+                            <button type="button" className="mini-action" onClick={() => void transferHost(player.id)}>Make host</button>
+                            <button type="button" className="mini-action mini-action-danger" onClick={() => void kickPlayer(player.id)}>Remove</button>
+                          </div>
+                        )}
                       </div>
                     ))}
                   </div>
@@ -1074,6 +1238,9 @@ export default function App() {
                               <div className="player-name">{player.name}</div>
                               <div className="player-meta">Watching</div>
                             </div>
+                            {isHost && (
+                              <button type="button" className="mini-action mini-action-danger" onClick={() => void kickPlayer(player.id)}>Remove</button>
+                            )}
                           </div>
                         ))}
                       </div>
@@ -1144,7 +1311,16 @@ export default function App() {
             ) : (
               <div className="game-layout">
                 <main className="game-main">
-                  {gameState && (
+                  {gameState?.winnerId && (
+                    <section className="winner-panel" role="status" aria-live="polite">
+                      <div className="winner-icon">🏆</div>
+                      <h2 className="winner-title">
+                        {gameState.players.find(player => player.id === gameState.winnerId)?.name ?? 'A player'} wins!
+                      </h2>
+                      <p className="panel-subtitle">All four pawns reached the finish.</p>
+                    </section>
+                  )}
+                  {gameState && !gameState.winnerId && (
                     <LudoBoard
                       gameState={gameState}
                       playerId={playerId}
@@ -1236,7 +1412,7 @@ export default function App() {
                               <div className="player-name">{player.name}</div>
                               <div className="player-meta">
                                 {finished}/4 finished
-                                {missed > 0 ? ` · ${missed}/5 missed` : ''}
+                                {gameState.botControlled.includes(player.id) ? ' · BOT ACTIVE' : missed > 0 ? ` · ${missed}/5 missed` : ''}
                               </div>
                             </div>
                             {isCurrent && (

@@ -1,5 +1,5 @@
 
-import React from 'react'
+import React, { useEffect, useRef, useState } from 'react'
 import type {
   GameState,
   GamePlayer,
@@ -208,21 +208,24 @@ function getBaseTokenCell(
   tokenIndex: number
 ): Cell {
   const base = BASES[player.color]
-
-  // Four normal home positions in the base.
-  const positions = [
-    { row: 1, col: 1 },
-    { row: 1, col: 4 },
-    { row: 4, col: 1 },
-    { row: 4, col: 4 }
+  // The second player sharing a traditional quadrant receives a separate
+  // 2x2 pawn cluster, so eight-player home pawns never occupy identical cells.
+  const clusters = [
+    [
+      { row: 1, col: 1 }, { row: 1, col: 3 },
+      { row: 3, col: 1 }, { row: 3, col: 3 }
+    ],
+    [
+      { row: 2, col: 2 }, { row: 2, col: 4 },
+      { row: 4, col: 2 }, { row: 4, col: 4 }
+    ]
   ]
-
-  const slot = positions[tokenIndex]
-
-  return {
-    row: base.row + slot.row,
-    col: base.col + slot.col
+  const clusterByColor: Record<PlayerColor, number> = {
+    red: 0, blue: 0, green: 0, yellow: 0,
+    purple: 1, orange: 1, teal: 1, pink: 1
   }
+  const slot = clusters[clusterByColor[player.color]][tokenIndex]
+  return { row: base.row + slot.row, col: base.col + slot.col }
 }
 
 function getLaneColor(color: PlayerColor): PlayerColor {
@@ -256,6 +259,59 @@ export default function LudoBoard({
   isMyTurn,
   onTokenClick
 }: Props) {
+  const [animatedProgress, setAnimatedProgress] = useState<Record<string, number>>({})
+  const lastAnimatedMove = useRef<number | null>(null)
+
+  useEffect(() => {
+    const move = gameState.lastMove
+    if (!move?.timestamp || lastAnimatedMove.current === move.timestamp) return
+    lastAnimatedMove.current = move.timestamp
+    let cancelled = false
+    const timers: number[] = []
+    const updates: Record<string, number> = {}
+    updates[`${move.playerId}:${move.tokenIndex}`] = move.from
+    for (const captured of move.capturedTokens ?? []) {
+      updates[`${captured.playerId}:${captured.tokenIndex}`] = captured.from
+    }
+    setAnimatedProgress(current => ({ ...current, ...updates }))
+
+    const animate = (key: string, from: number, to: number) => {
+      const direction = to >= from ? 1 : -1
+      const start = from < 0 && to >= 0 ? 0 : from
+      const steps: number[] = []
+      if (from < 0 && to >= 0) steps.push(0)
+      else if (from >= 0 && to < 0) {
+        for (let value = from - 1; value >= 0; value--) steps.push(value)
+        steps.push(-1)
+      } else {
+        for (let value = start + direction; direction > 0 ? value <= to : value >= to; value += direction) steps.push(value)
+      }
+      steps.forEach((value, index) => {
+        const timer = window.setTimeout(() => {
+          if (!cancelled) setAnimatedProgress(current => ({ ...current, [key]: value }))
+        }, (index + 1) * 115)
+        timers.push(timer)
+      })
+      const finish = window.setTimeout(() => {
+        if (!cancelled) setAnimatedProgress(current => {
+          const next = { ...current }
+          delete next[key]
+          return next
+        })
+      }, (steps.length + 1) * 115)
+      timers.push(finish)
+    }
+
+    animate(`${move.playerId}:${move.tokenIndex}`, move.from, move.to)
+    for (const captured of move.capturedTokens ?? []) {
+      animate(`${captured.playerId}:${captured.tokenIndex}`, captured.from, -1)
+    }
+    return () => {
+      cancelled = true
+      timers.forEach(timer => window.clearTimeout(timer))
+    }
+  }, [gameState.lastMove?.timestamp])
+
   const [red, blue, green, yellow] = [
     'red',
     'blue',
@@ -291,7 +347,8 @@ export default function LudoBoard({
   gameState.players.forEach(player => {
     const positions = gameState.tokens[player.id] ?? []
 
-    positions.forEach((progress, tokenIndex) => {
+    positions.forEach((storedProgress, tokenIndex) => {
+      const progress = animatedProgress[`${player.id}:${tokenIndex}`] ?? storedProgress
       const cell = getPlayerCell(
         player,
         progress,
@@ -313,12 +370,11 @@ export default function LudoBoard({
     })
   })
 
-  const playersByColor = new Map<PlayerColor, GamePlayer[]>()
-
+  const playersByLane = new Map<number, GamePlayer[]>()
   gameState.players.forEach(player => {
-    const existing = playersByColor.get(player.color) ?? []
+    const existing = playersByLane.get(player.laneIndex) ?? []
     existing.push(player)
-    playersByColor.set(player.color, existing)
+    playersByLane.set(player.laneIndex, existing)
   })
 
   function getBaseOwner(
@@ -380,7 +436,8 @@ export default function LudoBoard({
     col: number
   ): boolean {
     const index = getTrackIndex(row, col)
-    return SAFE_SQUARES.includes(index)
+    const extraStars = gameState.players.map(player => (player.startOffset + 1) % 52)
+    return SAFE_SQUARES.includes(index) || extraStars.includes(index)
   }
 
   function getStartColor(
@@ -429,7 +486,8 @@ export default function LudoBoard({
               style={{
                 background: COLORS[token.player.color],
                 borderColor: '#ffffff',
-                zIndex: selectable ? 20 : 5
+                zIndex: selectable ? 20 : 5,
+                transform: `rotate(${-rotation}deg)`
               }}
               disabled={!selectable}
               onClick={() => onTokenClick(token.tokenIndex)}
@@ -483,8 +541,9 @@ export default function LudoBoard({
       className += ` start-cell start-${startColor}`
     }
 
-    const playerLabels = baseOwner
-      ? playersByColor.get(baseOwner) ?? []
+    const baseLaneIndex = baseOwner === red ? 0 : baseOwner === blue ? 1 : baseOwner === green ? 2 : baseOwner === yellow ? 3 : -1
+    const playerLabels = baseLaneIndex >= 0
+      ? playersByLane.get(baseLaneIndex) ?? []
       : []
 
     return (
@@ -501,12 +560,15 @@ export default function LudoBoard({
         }}
       >
         {baseOwner &&
-          row === BASES[baseOwner].row + 2 &&
+          row === BASES[baseOwner].row &&
           col === BASES[baseOwner].col + 2 && (
-            <div className="base-player-label">
+            <div className="base-player-label" style={{ transform: `translateX(-50%) rotate(${-rotation}deg)` }}>
               {playerLabels.map(player => (
-                <span key={player.id}>
-                  {player.name}
+                <span className="base-player-chip" key={player.id} style={{ color: COLORS[player.color] }}>
+                  <b className="base-player-avatar" style={{ background: COLORS[player.color] }}>
+                    {(player.avatar || player.name.slice(0, 1)).toUpperCase()}
+                  </b>
+                  <span>{player.name}{player.id === playerId ? ' · YOU' : ''}</span>
                 </span>
               ))}
             </div>
@@ -523,15 +585,6 @@ export default function LudoBoard({
               background: COLORS[startColor]
             }}
           />
-        )}
-
-        {isCentre && (
-          <div className="centre-triangle">
-            <div className="centre-triangle-red" />
-            <div className="centre-triangle-blue" />
-            <div className="centre-triangle-green" />
-            <div className="centre-triangle-yellow" />
-          </div>
         )}
 
         {renderTokens(row, col)}
@@ -575,6 +628,13 @@ export default function LudoBoard({
           }}
         >
           {cells}
+          <div className="centre-finish" aria-label="Ludo finishing centre">
+            <div className="finish-triangle finish-red" />
+            <div className="finish-triangle finish-blue" />
+            <div className="finish-triangle finish-green" />
+            <div className="finish-triangle finish-yellow" />
+            <div className="finish-core">★</div>
+          </div>
         </div>
       </div>
 
