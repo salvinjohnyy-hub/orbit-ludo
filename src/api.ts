@@ -29,7 +29,7 @@ export class ApiError extends Error {
 export async function callLudo(
   body: Record<string, unknown>
 ): Promise<ApiResult> {
-  const { data, error } = await supabase.functions.invoke('ludo', { body })
+  const { data, error } = await supabase.functions.invoke('Ludo', { body })
 
   if (error) {
     throw new ApiError(
