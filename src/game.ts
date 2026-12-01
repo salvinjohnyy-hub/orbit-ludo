@@ -1,4 +1,3 @@
-
 export type PlayerColor =
   | 'red'
   | 'blue'
@@ -51,6 +50,7 @@ export type GameState = {
     playerId: string
     value: number
     timestamp: number
+    noMoves?: boolean
   }
 
   finishedPlayers: string[]
@@ -619,4 +619,39 @@ export function getWinner(
       player => player.id === state.winnerId
     ) ?? null
   )
+}
+
+// A simple, legal-moves-only bot. It prefers captures and finishing a pawn,
+// then pawns that are further along, with a little randomness.
+export function chooseBotMove(
+  state: GameState,
+  moves: number[],
+  roll: number
+): number {
+  const player = getCurrentPlayer(state)
+  if (!player || moves.length === 0) return moves[0] ?? 0
+
+  let best = moves[0]
+  let bestScore = -Infinity
+
+  for (const index of moves) {
+    const candidate = moveToken(state, index, roll)
+    const progress = candidate.tokens[player.id]?.[index] ?? 0
+    const captures = candidate.lastMove?.capturedTokens?.length ?? 0
+    const finishes = progress === FINISH_POSITION ? 1 : 0
+    const leavesHome = state.tokens[player.id]?.[index] === HOME_POSITION ? 1 : 0
+    const score =
+      captures * 100 +
+      finishes * 80 +
+      leavesHome * 20 +
+      progress * 0.15 +
+      Math.random() * 4
+
+    if (score > bestScore) {
+      bestScore = score
+      best = index
+    }
+  }
+
+  return best
 }
