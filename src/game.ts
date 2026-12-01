@@ -1,3 +1,20 @@
+// Ludo rules. Used by the browser AND by the Edge Function (the referee).
+//
+// Board model
+// -----------
+// The board is the traditional one with 4 "arms" (and 4 home bases).
+// Each arm owns 13 squares of the outer loop and one home lane.
+// A player's start square is at loop index 13 * arm.
+// Up to 4 players get a base each. From the 5th player on, a player shares
+// a base with another player (and uses a different pawn colour). Two players
+// in one base share the same start square, track and home lane.
+//
+// Progress of one pawn:
+//   -1               in the base
+//   0 .. T-2         on the outer loop        (T = 13 * arms, so 51 on a 4-arm board)
+//   T-1 .. T+3       on the coloured home lane (5 squares)
+//   T+4              home (centre) = finished
+
 export type PlayerColor =
   | 'red'
   | 'blue'
@@ -19,16 +36,22 @@ export type Player = {
 export type GamePlayer = Player & {
   startOffset: number
   laneIndex: number
+  armIndex: number
   slotIndex: number
+  trackLength: number
 }
 
 export type GameState = {
+  arms: number
   players: GamePlayer[]
   tokens: Record<string, number[]>
   turnIndex: number
   diceValue: number | null
   winnerId: string | null
   turnStartedAt: number
+
+  // Failed tries to roll a 6 this turn (when every pawn is still in the base).
+  rollAttempts?: number
 
   // Multiplayer turn information
   missedTurns: Record<string, number>
@@ -67,28 +90,37 @@ export const PLAYER_COLORS: PlayerColor[] = [
   'pink'
 ]
 
-export const TRACK_LENGTH = 52
-export const HOME_LENGTH = 6
+// Colour of each arm, going clockwise from the left arm.
+export const ARM_COLORS: Record<number, PlayerColor[]> = {
+  4: ['red', 'blue', 'green', 'yellow']
+}
+
+// Pawn colour of the SECOND player who shares a base.
+export const ACCENT_COLORS: Record<PlayerColor, PlayerColor> = {
+  red: 'purple',
+  blue: 'orange',
+  green: 'teal',
+  yellow: 'pink',
+  purple: 'red',
+  orange: 'blue',
+  teal: 'green',
+  pink: 'yellow'
+}
+
+export const BOARD_ARMS = 4
+export const PLAYERS_PER_BASE = 2
+
+export const CELLS_PER_ARM = 13
+export const LANE_CELLS = 5
 export const TOKENS_PER_PLAYER = 4
 export const MAX_PLAYERS = 8
 export const MIN_PLAYERS = 2
-
 export const HOME_POSITION = -1
-export const FINISH_POSITION = TRACK_LENGTH + HOME_LENGTH - 1
+export const MAX_ROLL_ATTEMPTS = 3
 
-export const STAR_SQUARES = [8, 21, 34, 47]
-
-// The four traditional Ludo entry points.
-export const CLASSIC_STARTS = [0, 13, 26, 39]
-
-// Eight players share the four traditional routes.
-// Each route is used by two players.
-export const EIGHT_PLAYER_STARTS = [
-  0, 13, 26, 39,
-  0, 13, 26, 39
-]
-
-export const HOME_LANE_LENGTH = 6
+// A square is safe when its place inside its arm is: the start square (0),
+// the square after it (1), or the star square (8).
+export const SAFE_OFFSETS = [0, 1, 8]
 
 export const BOT_MISSED_TURN_LIMIT = 5
 export const TURN_DURATION_MS = 15000
@@ -119,7 +151,74 @@ export function canLeaveHome(roll: number): boolean {
   return roll === 6
 }
 
-export function createInitialGameState(players: Player[]): GameState {
+export function armsForPlayerCount(_count?: number): number {
+  return BOARD_ARMS
+}
+
+// Which base (arm) every player sits at, and whether they are the first
+// (slot 0) or second (slot 1) player of that base.
+// 2-4 players: spread around the board. 5-8 players: the first four players
+// take one base each and every extra player joins a random base that still
+// has room.
+export function assignSeats(
+  count: number,
+  random: () => number = Math.random
+): Array<{ arm: number; slot: number }> {
+  if (count <= BOARD_ARMS) {
+    return Array.from({ length: count }, (_, i) => ({
+      arm: Math.round((i * BOARD_ARMS) / count) % BOARD_ARMS,
+      slot: 0
+    }))
+  }
+
+  const seats = Array.from({ length: BOARD_ARMS }, (_, arm) => ({ arm, slot: 0 }))
+  const open = Array.from({ length: BOARD_ARMS }, (_, arm) => arm)
+
+  for (let i = BOARD_ARMS; i < count; i++) {
+    const pick = Math.min(open.length - 1, Math.floor(random() * open.length))
+    const [arm] = open.splice(pick, 1)
+    seats.push({ arm, slot: 1 })
+  }
+
+  return seats
+}
+
+export function trackLengthOf(arms: number): number {
+  return arms * CELLS_PER_ARM
+}
+
+export function finishPosition(player: { trackLength: number }): number {
+  return player.trackLength + LANE_CELLS - 1
+}
+
+export function hasFinished(
+  player: { trackLength: number },
+  progress: number
+): boolean {
+  return progress === finishPosition(player)
+}
+
+export function isOnOuterLoop(
+  player: { trackLength: number },
+  progress: number
+): boolean {
+  return progress >= 0 && progress <= player.trackLength - 2
+}
+
+export function isOnHomeLane(
+  player: { trackLength: number },
+  progress: number
+): boolean {
+  return (
+    progress >= player.trackLength - 1 &&
+    progress < finishPosition(player)
+  )
+}
+
+export function createInitialGameState(
+  players: Player[],
+  random: () => number = Math.random
+): GameState {
   const activePlayers = players.filter(
     player => !player.isSpectator
   )
@@ -131,28 +230,29 @@ export function createInitialGameState(players: Player[]): GameState {
     throw new Error('A Ludo game requires 2 to 8 active players.')
   }
 
-  const routeByColor: Record<PlayerColor, { start: number; lane: number }> = {
-    red: { start: 0, lane: 0 },
-    purple: { start: 0, lane: 0 },
-    blue: { start: 13, lane: 1 },
-    orange: { start: 13, lane: 1 },
-    green: { start: 26, lane: 2 },
-    teal: { start: 26, lane: 2 },
-    yellow: { start: 39, lane: 3 },
-    pink: { start: 39, lane: 3 }
-  }
+  const arms = BOARD_ARMS
+  const trackLength = trackLengthOf(arms)
+  const seats = assignSeats(activePlayers.length, random)
 
-  const gamePlayers: GamePlayer[] = activePlayers.map(
-    (player, index) => ({
-      ...player,
-      startOffset: routeByColor[player.color].start,
-      laneIndex: routeByColor[player.color].lane,
-      slotIndex: index
+  const gamePlayers: GamePlayer[] = activePlayers
+    .map((player, index): GamePlayer => {
+      const seat = seats[index]
+      const armColor = ARM_COLORS[arms][seat.arm]
+
+      return {
+        ...player,
+        color: seat.slot === 0 ? armColor : ACCENT_COLORS[armColor],
+        startOffset: seat.arm * CELLS_PER_ARM,
+        laneIndex: seat.arm,
+        armIndex: seat.arm,
+        slotIndex: seat.slot,
+        trackLength
+      }
     })
-  )
+    // Turn order goes clockwise around the board.
+    .sort((a, b) => a.armIndex - b.armIndex || a.slotIndex - b.slotIndex)
 
   const tokens: Record<string, number[]> = {}
-
   const missedTurns: Record<string, number> = {}
 
   for (const player of gamePlayers) {
@@ -167,12 +267,14 @@ export function createInitialGameState(players: Player[]): GameState {
   }
 
   return {
+    arms,
     players: gamePlayers,
     tokens,
     turnIndex: 0,
     diceValue: null,
     winnerId: null,
     turnStartedAt: Date.now(),
+    rollAttempts: 0,
     missedTurns,
     botControlled: [],
     finishedPlayers: []
@@ -197,63 +299,39 @@ export function getCurrentPlayer(
   return state.players[index] ?? null
 }
 
+// Loop index (0 .. T-1) of a pawn that is on the outer loop.
 export function getTrackPosition(
   player: GamePlayer,
   progress: number
 ): number | null {
-  if (
-    progress < 0 ||
-    progress >= TRACK_LENGTH
-  ) {
+  if (!isOnOuterLoop(player, progress)) {
     return null
   }
 
   return (
     (player.startOffset + progress) %
-    TRACK_LENGTH
+    player.trackLength
   )
 }
 
+// 0..4 = which home-lane square (0 is the one nearest the outer loop).
 export function getHomeLanePosition(
+  player: GamePlayer,
   progress: number
 ): number | null {
-  if (
-    progress < TRACK_LENGTH ||
-    progress > FINISH_POSITION
-  ) {
+  if (!isOnHomeLane(player, progress)) {
     return null
   }
 
-  return progress - TRACK_LENGTH
+  return progress - (player.trackLength - 1)
 }
 
-export function isOnHomeLane(progress: number): boolean {
-  return (
-    progress >= TRACK_LENGTH &&
-    progress <= FINISH_POSITION
-  )
-}
+export function isSafeSquare(position: number): boolean {
+  const inArm =
+    ((position % CELLS_PER_ARM) + CELLS_PER_ARM) %
+    CELLS_PER_ARM
 
-export function hasFinished(progress: number): boolean {
-  return progress === FINISH_POSITION
-}
-
-export function isSafeSquare(
-  position: number,
-  players: GamePlayer[] = []
-): boolean {
-  const normalized =
-    ((position % TRACK_LENGTH) + TRACK_LENGTH) %
-    TRACK_LENGTH
-
-  return (
-    STAR_SQUARES.includes(normalized) ||
-    players.some(
-      player =>
-        player.startOffset === normalized ||
-        (player.startOffset + 1) % TRACK_LENGTH === normalized
-    )
-  )
+  return SAFE_OFFSETS.includes(inArm)
 }
 
 export function getLegalMoves(
@@ -280,7 +358,7 @@ export function getLegalMoves(
       index
     }))
     .filter(({ progress }) => {
-      if (hasFinished(progress)) {
+      if (hasFinished(player, progress)) {
         return false
       }
 
@@ -288,16 +366,18 @@ export function getLegalMoves(
         return canLeaveHome(roll)
       }
 
-      return progress + roll <= FINISH_POSITION
+      return progress + roll <= finishPosition(player)
     })
     .map(({ index }) => index)
 }
 
+// A 6, capturing a pawn, or getting a pawn home gives another turn.
 export function canRollAgain(
   roll: number,
-  captured: boolean
+  captured: boolean,
+  reachedHome = false
 ): boolean {
-  return roll === 6 || captured
+  return roll === 6 || captured || reachedHome
 }
 
 export function getNextTurnIndex(
@@ -431,23 +511,16 @@ export function moveToken(
   const landedPosition =
     getTrackPosition(player, newProgress)
 
-  // Captures are possible only on the shared outer track.
+  // Captures are possible only on the outer loop, and never on a safe square.
   if (
     landedPosition !== null &&
-    !isSafeSquare(landedPosition, state.players)
+    !isSafeSquare(landedPosition)
   ) {
     for (const opponent of state.players) {
       if (opponent.id === player.id) continue
 
       updatedTokens[opponent.id].forEach(
         (opponentProgress, opponentIndex) => {
-          if (
-            opponentProgress < 0 ||
-            opponentProgress >= TRACK_LENGTH
-          ) {
-            return
-          }
-
           const opponentPosition =
             getTrackPosition(
               opponent,
@@ -455,6 +528,7 @@ export function moveToken(
             )
 
           if (
+            opponentPosition !== null &&
             opponentPosition === landedPosition
           ) {
             updatedTokens[opponent.id][opponentIndex] =
@@ -476,11 +550,13 @@ export function moveToken(
 
   const playerHasWon =
     updatedTokens[player.id].every(
-      position => hasFinished(position)
+      position => hasFinished(player, position)
     )
 
+  const reachedHome = hasFinished(player, newProgress)
+
   const getsAnotherTurn =
-    canRollAgain(roll, captured)
+    canRollAgain(roll, captured, reachedHome)
 
   const missedTurns = {
     ...state.missedTurns,
@@ -499,6 +575,7 @@ export function moveToken(
       ? player.id
       : null,
     turnStartedAt: Date.now(),
+    rollAttempts: 0,
     missedTurns,
     lastMove: {
       playerId: player.id,
@@ -572,9 +649,48 @@ export function skipTurn(
   return {
     ...state,
     diceValue: null,
+    rollAttempts: 0,
     turnIndex: getNextTurnIndex(state),
     turnStartedAt: Date.now()
   }
+}
+
+// Handles a dice roll for the current player.
+//  - If a pawn can move, the player now has to choose one.
+//  - If nothing can move and every pawn is still in the base, the player
+//    gets up to 3 tries to roll a 6 before the turn passes (traditional rule).
+//  - Otherwise the turn passes.
+export function applyRoll(
+  state: GameState,
+  value: number
+): GameState {
+  const rolled = setDiceValue(state, value)
+  const player = getCurrentPlayer(rolled)!
+
+  if (getLegalMoves(rolled, value).length > 0) {
+    return { ...rolled, turnStartedAt: Date.now() }
+  }
+
+  const allInBase = (rolled.tokens[player.id] ?? []).every(
+    progress =>
+      progress === HOME_POSITION || hasFinished(player, progress)
+  )
+  const attempts = (rolled.rollAttempts ?? 0) + 1
+  const markNoMoves = (s: GameState): GameState => ({
+    ...s,
+    lastRoll: s.lastRoll ? { ...s.lastRoll, noMoves: true } : s.lastRoll
+  })
+
+  if (allInBase && attempts < MAX_ROLL_ATTEMPTS) {
+    return markNoMoves({
+      ...rolled,
+      diceValue: null,
+      rollAttempts: attempts,
+      turnStartedAt: Date.now()
+    })
+  }
+
+  return markNoMoves(skipTurn(rolled))
 }
 
 export function getPlayerProgress(
@@ -586,7 +702,12 @@ export function getPlayerProgress(
   lane: number
   finished: number
 } {
+  const player = state.players.find(p => p.id === playerId)
   const tokens = state.tokens[playerId] ?? []
+
+  if (!player) {
+    return { home: 0, track: 0, lane: 0, finished: 0 }
+  }
 
   return {
     home: tokens.filter(
@@ -594,17 +715,15 @@ export function getPlayerProgress(
     ).length,
 
     track: tokens.filter(
-      value => value >= 0 && value < TRACK_LENGTH
+      value => isOnOuterLoop(player, value)
     ).length,
 
     lane: tokens.filter(
-      value =>
-        value >= TRACK_LENGTH &&
-        value < FINISH_POSITION
+      value => isOnHomeLane(player, value)
     ).length,
 
     finished: tokens.filter(
-      value => value === FINISH_POSITION
+      value => hasFinished(player, value)
     ).length
   }
 }
@@ -638,7 +757,7 @@ export function chooseBotMove(
     const candidate = moveToken(state, index, roll)
     const progress = candidate.tokens[player.id]?.[index] ?? 0
     const captures = candidate.lastMove?.capturedTokens?.length ?? 0
-    const finishes = progress === FINISH_POSITION ? 1 : 0
+    const finishes = hasFinished(player, progress) ? 1 : 0
     const leavesHome = state.tokens[player.id]?.[index] === HOME_POSITION ? 1 : 0
     const score =
       captures * 100 +
