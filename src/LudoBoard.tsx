@@ -1,9 +1,15 @@
+import { useEffect, useRef, useState } from 'react'
 
-import React, { useEffect, useRef, useState } from 'react'
-import type {
-  GameState,
-  GamePlayer,
-  PlayerColor
+import {
+  ARM_COLORS,
+  CELLS_PER_ARM,
+  HOME_POSITION,
+  getCurrentPlayer,
+  hasFinished,
+  isSafeSquare,
+  type GamePlayer,
+  type GameState,
+  type PlayerColor
 } from './game'
 
 type Props = {
@@ -14,10 +20,7 @@ type Props = {
   onTokenClick: (index: number) => void
 }
 
-type Cell = {
-  row: number
-  col: number
-}
+type Pt = { x: number; y: number }
 
 const COLORS: Record<PlayerColor, string> = {
   red: '#ed444b',
@@ -28,6 +31,17 @@ const COLORS: Record<PlayerColor, string> = {
   orange: '#f28b32',
   teal: '#16a6a0',
   pink: '#ed69a8'
+}
+
+const DARK: Record<PlayerColor, string> = {
+  red: '#a8232a',
+  blue: '#1b5bb0',
+  green: '#12753d',
+  yellow: '#b8901a',
+  purple: '#6a37a8',
+  orange: '#b8601a',
+  teal: '#0c7873',
+  pink: '#b8447a'
 }
 
 const PALE: Record<PlayerColor, string> = {
@@ -41,215 +55,225 @@ const PALE: Record<PlayerColor, string> = {
   pink: '#ffe2f0'
 }
 
-// Traditional clockwise 52-square outer track.
-const TRACK: Cell[] = [
-  { row: 6, col: 1 },
-  { row: 6, col: 2 },
-  { row: 6, col: 3 },
-  { row: 6, col: 4 },
-  { row: 6, col: 5 },
-  { row: 5, col: 6 },
-  { row: 4, col: 6 },
-  { row: 3, col: 6 },
-  { row: 2, col: 6 },
-  { row: 1, col: 6 },
-  { row: 0, col: 6 },
-  { row: 0, col: 7 },
-  { row: 0, col: 8 },
-  { row: 1, col: 8 },
-  { row: 2, col: 8 },
-  { row: 3, col: 8 },
-  { row: 4, col: 8 },
-  { row: 5, col: 8 },
-  { row: 6, col: 9 },
-  { row: 6, col: 10 },
-  { row: 6, col: 11 },
-  { row: 6, col: 12 },
-  { row: 6, col: 13 },
-  { row: 6, col: 14 },
-  { row: 7, col: 14 },
-  { row: 8, col: 14 },
-  { row: 8, col: 13 },
-  { row: 8, col: 12 },
-  { row: 8, col: 11 },
-  { row: 8, col: 10 },
-  { row: 8, col: 9 },
-  { row: 9, col: 8 },
-  { row: 10, col: 8 },
-  { row: 11, col: 8 },
-  { row: 12, col: 8 },
-  { row: 13, col: 8 },
-  { row: 14, col: 8 },
-  { row: 14, col: 7 },
-  { row: 14, col: 6 },
-  { row: 13, col: 6 },
-  { row: 12, col: 6 },
-  { row: 11, col: 6 },
-  { row: 10, col: 6 },
-  { row: 9, col: 6 },
-  { row: 8, col: 5 },
-  { row: 8, col: 4 },
-  { row: 8, col: 3 },
-  { row: 8, col: 2 },
-  { row: 8, col: 1 },
-  { row: 8, col: 0 },
-  { row: 7, col: 0 },
-  { row: 6, col: 0 }
-]
+const RAD = Math.PI / 180
 
-// Six home-lane cells for each traditional colour.
-const HOME_LANES: Record<PlayerColor, Cell[]> = {
-  red: [
-    { row: 7, col: 1 },
-    { row: 7, col: 2 },
-    { row: 7, col: 3 },
-    { row: 7, col: 4 },
-    { row: 7, col: 5 },
-    { row: 7, col: 6 }
-  ],
-  blue: [
-    { row: 1, col: 7 },
-    { row: 2, col: 7 },
-    { row: 3, col: 7 },
-    { row: 4, col: 7 },
-    { row: 5, col: 7 },
-    { row: 6, col: 7 }
-  ],
-  green: [
-    { row: 7, col: 13 },
-    { row: 7, col: 12 },
-    { row: 7, col: 11 },
-    { row: 7, col: 10 },
-    { row: 7, col: 9 },
-    { row: 7, col: 8 }
-  ],
-  yellow: [
-    { row: 13, col: 7 },
-    { row: 12, col: 7 },
-    { row: 11, col: 7 },
-    { row: 10, col: 7 },
-    { row: 9, col: 7 },
-    { row: 8, col: 7 }
-  ],
-  purple: [
-    { row: 7, col: 1 },
-    { row: 7, col: 2 },
-    { row: 7, col: 3 },
-    { row: 7, col: 4 },
-    { row: 7, col: 5 },
-    { row: 7, col: 6 }
-  ],
-  orange: [
-    { row: 1, col: 7 },
-    { row: 2, col: 7 },
-    { row: 3, col: 7 },
-    { row: 4, col: 7 },
-    { row: 5, col: 7 },
-    { row: 6, col: 7 }
-  ],
-  teal: [
-    { row: 7, col: 13 },
-    { row: 7, col: 12 },
-    { row: 7, col: 11 },
-    { row: 7, col: 10 },
-    { row: 7, col: 9 },
-    { row: 7, col: 8 }
-  ],
-  pink: [
-    { row: 13, col: 7 },
-    { row: 12, col: 7 },
-    { row: 11, col: 7 },
-    { row: 10, col: 7 },
-    { row: 9, col: 7 },
-    { row: 8, col: 7 }
-  ]
+// Traditional square yards in the four corners. Every yard has room for 8
+// pawns: the left half for the first player, the right half for a second player.
+const YARD_SIZE = 5.6
+const YARD_DISTANCE = 4.5 * Math.SQRT2
+const NEST_GROUP_X = 1.25
+const NEST_SPACING = 0.45
+
+function innerRadius(arms: number) {
+  return Math.max(1.5, 1.5 / Math.tan(Math.PI / arms))
 }
 
-const BASES: Record<PlayerColor, {
-  row: number
-  col: number
-}> = {
-  red: { row: 9, col: 0 },
-  blue: { row: 0, col: 0 },
-  green: { row: 0, col: 9 },
-  yellow: { row: 9, col: 9 },
-  purple: { row: 9, col: 0 },
-  orange: { row: 0, col: 0 },
-  teal: { row: 0, col: 9 },
-  pink: { row: 9, col: 9 }
+type CellInfo = {
+  x: number
+  y: number
+  angle: number
+  fill: string
+  stroke: string
+  loopIndex: number | null
+  startColor: PlayerColor | null
+  safe: boolean
+  key: string
 }
 
-const SAFE_SQUARES = [8, 21, 34, 47]
+function buildLayout(arms: number, theta: number) {
+  const r0 = innerRadius(arms)
+  const total = arms * CELLS_PER_ARM
 
-function getTrackCell(
-  player: GamePlayer,
-  progress: number
-): Cell | null {
-  if (progress < 0 || progress >= 52) return null
+  const armAngle = (k: number) => 270 + (k * 360) / arms + theta
+  const point = (u: number, v: number, k: number): Pt => {
+    const a = armAngle(k) * RAD
+    return {
+      x: u * Math.sin(a) + v * Math.cos(a),
+      y: -u * Math.cos(a) + v * Math.sin(a)
+    }
+  }
+  const wrap = (n: number) => ((n % total) + total) % total
 
-  const index =
-    (player.startOffset + progress) % 52
+  const loop: Pt[] = new Array(total)
+  const cells: CellInfo[] = []
+  const lane: Pt[][] = []
+  const finish: Pt[][][] = []
+  const triangles: Array<{ points: string; color: PlayerColor }> = []
 
-  return TRACK[index]
-}
+  const addLoopCell = (index: number, u: number, v: number, k: number) => {
+    const p = point(u, v, k)
+    const i = wrap(index)
+    loop[i] = p
+    const safe = isSafeSquare(i)
+    const isStart = i % CELLS_PER_ARM === 0
+    const owner = ARM_COLORS[arms][Math.floor(i / CELLS_PER_ARM)]
+    cells.push({
+      x: p.x,
+      y: p.y,
+      angle: armAngle(k),
+      fill: isStart ? COLORS[owner] : '#ffffff',
+      stroke: isStart ? DARK[owner] : '#c9cde0',
+      loopIndex: i,
+      startColor: isStart ? owner : null,
+      safe,
+      key: `loop-${i}`
+    })
+  }
 
-function getHomeCell(
-  player: GamePlayer,
-  progress: number
-): Cell | null {
-  if (progress < 52 || progress > 57) return null
+  for (let k = 0; k < arms; k++) {
+    const color = ARM_COLORS[arms][k]
 
-  const lane = HOME_LANES[player.color]
-  return lane[progress - 52] ?? null
-}
+    for (let j = 0; j < 6; j++) {
+      const u = r0 + 0.5 + j
+      addLoopCell(CELLS_PER_ARM * k - 8 + j, u, -1, k)
+      addLoopCell(CELLS_PER_ARM * k - 1 + (5 - j), u, 1, k)
+    }
+    addLoopCell(CELLS_PER_ARM * k - 2, r0 + 5.5, 0, k)
 
-function getBaseTokenCell(
-  player: GamePlayer,
-  tokenIndex: number
-): Cell {
-  const base = BASES[player.color]
-  // The second player sharing a traditional quadrant receives a separate
-  // 2x2 pawn cluster, so eight-player home pawns never occupy identical cells.
-  const clusters = [
-    [
-      { row: 1, col: 1 }, { row: 1, col: 3 },
-      { row: 3, col: 1 }, { row: 3, col: 3 }
-    ],
-    [
-      { row: 2, col: 2 }, { row: 2, col: 4 },
-      { row: 4, col: 2 }, { row: 4, col: 4 }
+    const laneCells: Pt[] = []
+    for (let i = 0; i < 5; i++) {
+      const p = point(r0 + 0.5 + (4 - i), 0, k)
+      laneCells.push(p)
+      cells.push({
+        x: p.x,
+        y: p.y,
+        angle: armAngle(k),
+        fill: COLORS[color],
+        stroke: DARK[color],
+        loopIndex: null,
+        startColor: null,
+        safe: false,
+        key: `lane-${k}-${i}`
+      })
+    }
+    lane.push(laneCells)
+
+    const a = point(r0, -1.5, k)
+    const b = point(r0, 1.5, k)
+    triangles.push({
+      points: `0,0 ${a.x},${a.y} ${b.x},${b.y}`,
+      color
+    })
+
+    // Where finished pawns rest inside the coloured centre triangle.
+    const groups: Pt[][] = [
+      [-0.72, -0.24, 0.24, 0.72].map(v => point(1.15, v, k)),
+      [-0.42, -0.14, 0.14, 0.42].map(v => point(0.7, v, k))
     ]
+    finish.push(groups)
+  }
+
+  // Home yards sit in the corners between two arms.
+  const yards = Array.from({ length: arms }, (_, k) => {
+    const baseAngle = (armAngle(k) - 180 / arms) * RAD
+    const centre = {
+      x: YARD_DISTANCE * Math.sin(baseAngle),
+      y: -YARD_DISTANCE * Math.cos(baseAngle)
+    }
+    const nests: Pt[][] = [0, 1].map(group =>
+      [
+        [-1, -1],
+        [1, -1],
+        [-1, 1],
+        [1, 1]
+      ].map(([sx, sy]) => ({
+        x: centre.x + (group === 0 ? -NEST_GROUP_X : NEST_GROUP_X) + sx * NEST_SPACING,
+        y: centre.y + sy * NEST_SPACING
+      }))
+    )
+    return { centre, nests, color: ARM_COLORS[arms][k] }
+  })
+
+  return { r0, loop, cells, lane, finish, triangles, yards, total }
+}
+
+function starPoints(cx: number, cy: number, outer: number, inner: number) {
+  const pts: string[] = []
+  for (let i = 0; i < 10; i++) {
+    const radius = i % 2 === 0 ? outer : inner
+    const angle = (-90 + i * 36) * RAD
+    pts.push(`${cx + radius * Math.cos(angle)},${cy + radius * Math.sin(angle)}`)
+  }
+  return pts.join(' ')
+}
+
+function stackOffsets(count: number) {
+  if (count <= 1) return [{ dx: 0, dy: 0, s: 1 }]
+  if (count === 2) return [{ dx: -0.2, dy: 0, s: 0.78 }, { dx: 0.2, dy: 0, s: 0.78 }]
+  if (count === 3) return [
+    { dx: -0.22, dy: 0.14, s: 0.66 },
+    { dx: 0.22, dy: 0.14, s: 0.66 },
+    { dx: 0, dy: -0.22, s: 0.66 }
   ]
-  const clusterByColor: Record<PlayerColor, number> = {
-    red: 0, blue: 0, green: 0, yellow: 0,
-    purple: 1, orange: 1, teal: 1, pink: 1
-  }
-  const slot = clusters[clusterByColor[player.color]][tokenIndex]
-  return { row: base.row + slot.row, col: base.col + slot.col }
+  if (count === 4) return [
+    { dx: -0.22, dy: -0.2, s: 0.6 },
+    { dx: 0.22, dy: -0.2, s: 0.6 },
+    { dx: -0.22, dy: 0.22, s: 0.6 },
+    { dx: 0.22, dy: 0.22, s: 0.6 }
+  ]
+  return [
+    { dx: -0.27, dy: -0.27, s: 0.46 },
+    { dx: 0, dy: -0.27, s: 0.46 },
+    { dx: 0.27, dy: -0.27, s: 0.46 },
+    { dx: -0.27, dy: 0, s: 0.46 },
+    { dx: 0.27, dy: 0, s: 0.46 },
+    { dx: -0.27, dy: 0.27, s: 0.46 },
+    { dx: 0, dy: 0.27, s: 0.46 },
+    { dx: 0.27, dy: 0.27, s: 0.46 }
+  ]
 }
 
-function getLaneColor(color: PlayerColor): PlayerColor {
-  if (color === 'purple') return 'red'
-  if (color === 'orange') return 'blue'
-  if (color === 'teal') return 'green'
-  if (color === 'pink') return 'yellow'
-  return color
+type PawnProps = {
+  x: number
+  y: number
+  scale: number
+  color: PlayerColor
+  selectable: boolean
+  mine: boolean
+  label: string
+  onClick: () => void
 }
 
-function getPlayerCell(
-  player: GamePlayer,
-  progress: number,
-  tokenIndex: number
-): Cell | null {
-  if (progress === -1) {
-    return getBaseTokenCell(player, tokenIndex)
-  }
-
-  if (progress >= 52) {
-    return getHomeCell(player, progress)
-  }
-
-  return getTrackCell(player, progress)
+function Pawn({ x, y, scale, color, selectable, mine, label, onClick }: PawnProps) {
+  return (
+    <g
+      transform={`translate(${x} ${y}) scale(${scale})`}
+      style={{ cursor: selectable ? 'pointer' : 'default' }}
+      onClick={selectable ? onClick : undefined}
+      role={selectable ? 'button' : undefined}
+      aria-label={label}
+    >
+      <title>{label}</title>
+      {selectable && (
+        <>
+          <circle r="0.64" fill="none" stroke="#202333" strokeWidth="0.2" opacity="0.35" />
+          <circle r="0.62" fill="none" stroke="#ffd23f" strokeWidth="0.14" className="pawn-ring" />
+        </>
+      )}
+      <g className={selectable ? 'pawn-bounce' : undefined}>
+        <ellipse cx="0" cy="0.36" rx="0.36" ry="0.13" fill="#000" opacity="0.25" />
+        <path
+          d="M -0.31 0.32 C -0.31 0.12 -0.14 0.0 -0.11 -0.17 L 0.11 -0.17 C 0.14 0.0 0.31 0.12 0.31 0.32 Z"
+          fill={COLORS[color]}
+          stroke={DARK[color]}
+          strokeWidth="0.07"
+          strokeLinejoin="round"
+        />
+        <circle cx="0" cy="-0.3" r="0.21" fill={COLORS[color]} stroke={DARK[color]} strokeWidth="0.07" />
+        <ellipse cx="-0.07" cy="-0.37" rx="0.07" ry="0.045" fill="#fff" opacity="0.7" />
+        <path
+          d="M -0.2 0.22 Q 0 0.1 0.2 0.22"
+          fill="none"
+          stroke="#fff"
+          strokeOpacity="0.55"
+          strokeWidth="0.05"
+          strokeLinecap="round"
+        />
+        {mine && <circle cx="0" cy="-0.3" r="0.07" fill="#fff" />}
+      </g>
+      {selectable && <circle r="0.7" fill="transparent" />}
+    </g>
+  )
 }
 
 export default function LudoBoard({
@@ -318,342 +342,305 @@ export default function LudoBoard({
     }
   }, [gameState.lastMove?.timestamp])
 
-  const [red, blue, green, yellow] = [
-    'red',
-    'blue',
-    'green',
-    'yellow'
-  ] as PlayerColor[]
+  const arms = gameState.arms ?? 4
+  const viewer = gameState.players.find(player => player.id === playerId)
 
-  const currentPlayer =
-    gameState.players.find(p => p.id === playerId)
+  // Turn the board so the viewer's own home yard is at the bottom-left.
+  // Only the picture turns: the real game positions never change.
+  const theta = viewer ? 225 - (270 + (viewer.armIndex * 360) / arms) + 180 / arms : 0
 
-  const rotationByLane: Record<number, number> = {
-    0: 0,
-    1: -90,
-    2: 180,
-    3: 90
+  const L = buildLayout(arms, theta)
+  const currentPlayer = getCurrentPlayer(gameState)
+  const playersByArm = new Map<number, GamePlayer[]>()
+  gameState.players.forEach(player =>
+    playersByArm.set(player.armIndex, [...(playersByArm.get(player.armIndex) ?? []), player])
+  )
+
+  // ---- where does every pawn stand on the screen? ----
+  type Placed = {
+    player: GamePlayer
+    tokenIndex: number
+    progress: number
+    at: Pt
+    zone: 'yard' | 'cell' | 'finish'
   }
-
-  const rotation = currentPlayer
-    ? rotationByLane[currentPlayer.laneIndex] ?? 0
-    : 0
-
-  const cells: React.ReactNode[] = []
-
-  const tokenLocations = new Map<
-    string,
-    {
-      player: GamePlayer
-      tokenIndex: number
-      progress: number
-    }[]
-  >()
+  const placed: Placed[] = []
 
   gameState.players.forEach(player => {
+    const yard = L.yards[player.armIndex]
     const positions = gameState.tokens[player.id] ?? []
 
-    positions.forEach((storedProgress, tokenIndex) => {
-      const progress = animatedProgress[`${player.id}:${tokenIndex}`] ?? storedProgress
-      const cell = getPlayerCell(
-        player,
-        progress,
-        tokenIndex
-      )
+    positions.forEach((stored, tokenIndex) => {
+      const progress = animatedProgress[`${player.id}:${tokenIndex}`] ?? stored
+      let at: Pt
+      let zone: Placed['zone'] = 'cell'
 
-      if (!cell) return
+      if (progress === HOME_POSITION) {
+        at = yard.nests[player.slotIndex][tokenIndex]
+        zone = 'yard'
+      } else if (hasFinished(player, progress)) {
+        at = L.finish[player.armIndex][player.slotIndex][tokenIndex]
+        zone = 'finish'
+      } else if (progress >= player.trackLength - 1) {
+        at = L.lane[player.armIndex][progress - (player.trackLength - 1)]
+      } else {
+        at = L.loop[(player.startOffset + progress) % L.total]
+      }
 
-      const key = `${cell.row}-${cell.col}`
-      const existing = tokenLocations.get(key) ?? []
-
-      existing.push({
-        player,
-        tokenIndex,
-        progress
-      })
-
-      tokenLocations.set(key, existing)
+      placed.push({ player, tokenIndex, progress, at, zone })
     })
   })
 
-  const playersByLane = new Map<number, GamePlayer[]>()
-  gameState.players.forEach(player => {
-    const existing = playersByLane.get(player.laneIndex) ?? []
-    existing.push(player)
-    playersByLane.set(player.laneIndex, existing)
+  const groups = new Map<string, Placed[]>()
+  for (const item of placed) {
+    const key = `${item.zone}:${item.at.x.toFixed(2)},${item.at.y.toFixed(2)}`
+    groups.set(key, [...(groups.get(key) ?? []), item])
+  }
+
+  // ---- size of the picture ----
+  let minX = Infinity
+  let minY = Infinity
+  let maxX = -Infinity
+  let maxY = -Infinity
+  const grow = (x: number, y: number, pad = 0) => {
+    minX = Math.min(minX, x - pad)
+    maxX = Math.max(maxX, x + pad)
+    minY = Math.min(minY, y - pad)
+    maxY = Math.max(maxY, y + pad)
+  }
+  L.cells.forEach(cell => grow(cell.x, cell.y, 0.6))
+
+  const yardHalf = (YARD_SIZE / 2) * Math.SQRT2
+  const labels = L.yards.flatMap((yard, k) => {
+    const sitting = [...(playersByArm.get(k) ?? [])].sort((a, b) => a.slotIndex - b.slotIndex)
+    const below = yard.centre.y >= 0
+    const half = YARD_SIZE / 2
+
+    return sitting.map((player, index) => {
+      const step = 0.75 + index * 1.45
+      const y = yard.centre.y + (below ? half + step : -half - step)
+      const text = player.name.length > 12 ? `${player.name.slice(0, 11)}…` : player.name
+      const width = 1.5 + text.length * 0.52 + (player.id === playerId ? 1.6 : 0)
+      grow(yard.centre.x - width / 2, y, 0.8)
+      grow(yard.centre.x + width / 2, y, 0.8)
+      return { player, x: yard.centre.x, y, text, width }
+    })
   })
+  L.yards.forEach(yard => grow(yard.centre.x, yard.centre.y, yardHalf + 0.2))
 
-  function getBaseOwner(
-    row: number,
-    col: number
-  ): PlayerColor | null {
-    if (row >= 9 && row <= 14 && col >= 0 && col <= 5) {
-      return red
-    }
-
-    if (row >= 0 && row <= 5 && col >= 0 && col <= 5) {
-      return blue
-    }
-
-    if (row >= 0 && row <= 5 && col >= 9 && col <= 14) {
-      return green
-    }
-
-    if (row >= 9 && row <= 14 && col >= 9 && col <= 14) {
-      return yellow
-    }
-
-    return null
-  }
-
-  function getHomeLaneOwner(
-    row: number,
-    col: number
-  ): PlayerColor | null {
-    for (const color of [
-      red,
-      blue,
-      green,
-      yellow
-    ]) {
-      const lane = HOME_LANES[color]
-
-      if (lane.some(cell =>
-        cell.row === row && cell.col === col
-      )) {
-        return color
-      }
-    }
-
-    return null
-  }
-
-  function getTrackIndex(
-    row: number,
-    col: number
-  ): number {
-    return TRACK.findIndex(
-      cell => cell.row === row && cell.col === col
-    )
-  }
-
-  function getSafeStar(
-    row: number,
-    col: number
-  ): boolean {
-    const index = getTrackIndex(row, col)
-    const extraStars = gameState.players.map(player => (player.startOffset + 1) % 52)
-    return SAFE_SQUARES.includes(index) || extraStars.includes(index)
-  }
-
-  function getStartColor(
-    row: number,
-    col: number
-  ): PlayerColor | null {
-    const index = getTrackIndex(row, col)
-
-    if (index === 0) return red
-    if (index === 13) return blue
-    if (index === 26) return green
-    if (index === 39) return yellow
-
-    return null
-  }
-
-  function renderTokens(
-    row: number,
-    col: number
-  ) {
-    const key = `${row}-${col}`
-    const tokens = tokenLocations.get(key) ?? []
-
-    return (
-      <div className="board-token-stack">
-        {tokens.map(token => {
-          const isMine =
-            token.player.id === playerId
-
-          const selectable =
-            isMine &&
-            isMyTurn &&
-            legalMoves.includes(token.tokenIndex)
-
-          return (
-            <button
-              type="button"
-              key={`${token.player.id}-${token.tokenIndex}`}
-              className={[
-                'ludo-token',
-                `token-${token.player.color}`,
-                selectable ? 'token-selectable' : '',
-                isMine ? 'token-mine' : '',
-                token.progress === 57 ? 'token-finished' : ''
-              ].join(' ')}
-              style={{
-                background: COLORS[token.player.color],
-                borderColor: '#ffffff',
-                zIndex: selectable ? 20 : 5,
-                transform: `rotate(${-rotation}deg)`
-              }}
-              disabled={!selectable}
-              onClick={() => onTokenClick(token.tokenIndex)}
-              title={`${token.player.name} pawn ${token.tokenIndex + 1}`}
-            >
-              <span>{token.tokenIndex + 1}</span>
-            </button>
-          )
-        })}
-      </div>
-    )
-  }
-
-  function renderCell(
-    row: number,
-    col: number
-  ) {
-    const baseOwner = getBaseOwner(row, col)
-    const laneOwner = getHomeLaneOwner(row, col)
-    const trackIndex = getTrackIndex(row, col)
-    const startColor = getStartColor(row, col)
-    const isStar = getSafeStar(row, col)
-
-    const isCentre =
-      row >= 6 && row <= 8 &&
-      col >= 6 && col <= 8
-
-    let className = 'ludo-cell'
-
-    if (trackIndex >= 0) {
-      className += ' track-cell'
-    }
-
-    if (baseOwner) {
-      className += ` base-cell base-${baseOwner}`
-    }
-
-    if (laneOwner) {
-      className += ` lane-cell lane-${laneOwner}`
-    }
-
-    if (isCentre) {
-      className += ' centre-cell'
-    }
-
-    if (isStar) {
-      className += ' safe-cell'
-    }
-
-    if (startColor) {
-      className += ` start-cell start-${startColor}`
-    }
-
-    const baseLaneIndex = baseOwner === red ? 0 : baseOwner === blue ? 1 : baseOwner === green ? 2 : baseOwner === yellow ? 3 : -1
-    const playerLabels = baseLaneIndex >= 0
-      ? playersByLane.get(baseLaneIndex) ?? []
-      : []
-
-    return (
-      <div
-        key={`${row}-${col}`}
-        className={className}
-        style={{
-          background:
-            baseOwner
-              ? PALE[baseOwner]
-              : laneOwner
-                ? PALE[laneOwner]
-                : undefined
-        }}
-      >
-        {baseOwner &&
-          row === BASES[baseOwner].row &&
-          col === BASES[baseOwner].col + 2 && (
-            <div className="base-player-label" style={{ transform: `translateX(-50%) rotate(${-rotation}deg)` }}>
-              {playerLabels.map(player => (
-                <span className="base-player-chip" key={player.id} style={{ color: COLORS[player.color] }}>
-                  <b className="base-player-avatar" style={{ background: COLORS[player.color] }}>
-                    {(player.avatar || player.name.slice(0, 1)).toUpperCase()}
-                  </b>
-                  <span>{player.name}{player.id === playerId ? ' · YOU' : ''}</span>
-                </span>
-              ))}
-            </div>
-          )}
-
-        {isStar && (
-          <span className="safe-star">★</span>
-        )}
-
-        {startColor && (
-          <span
-            className="start-marker"
-            style={{
-              background: COLORS[startColor]
-            }}
-          />
-        )}
-
-        {renderTokens(row, col)}
-      </div>
-    )
-  }
-
-  for (let row = 0; row < 15; row++) {
-    for (let col = 0; col < 15; col++) {
-      cells.push(renderCell(row, col))
-    }
-  }
+  const pad = 0.45
+  const viewBox = `${minX - pad} ${minY - pad} ${maxX - minX + pad * 2} ${maxY - minY + pad * 2}`
 
   return (
-    <div className="ludo-board-container">
-      <div className="board-player-labels">
-        {gameState.players.map(player => (
-          <div
-            className={`board-player-label ${player.id === playerId ? 'board-player-self' : ''}`}
-            key={player.id}
-          >
-            <span
-              className="board-player-dot"
-              style={{
-                background: COLORS[player.color]
-              }}
+    <div className="orbit-board">
+      <svg
+        className="orbit-svg"
+        viewBox={viewBox}
+        preserveAspectRatio="xMidYMid meet"
+        role="img"
+        aria-label="Ludo board"
+      >
+        <defs>
+          <filter id="yardShadow" x="-10%" y="-10%" width="120%" height="125%">
+            <feDropShadow dx="0" dy="0.12" stdDeviation="0.14" floodColor="#000" floodOpacity="0.22" />
+          </filter>
+        </defs>
+
+        <rect
+          x={minX - pad}
+          y={minY - pad}
+          width={maxX - minX + pad * 2}
+          height={maxY - minY + pad * 2}
+          rx="0.8"
+          fill="#fffaf0"
+          stroke="#e6dcc3"
+          strokeWidth="0.1"
+        />
+
+        {/* Home yards: room for 8 pawns (two players) in every yard */}
+        {L.yards.map((yard, k) => {
+          const sitting = playersByArm.get(k) ?? []
+          const color = yard.color
+          const active = sitting.some(player => currentPlayer?.id === player.id)
+          const used = sitting.length > 0
+          const fill = used ? COLORS[color] : '#d9dbe6'
+          return (
+            <g key={`yard-${k}`} filter="url(#yardShadow)">
+              <rect
+                x={yard.centre.x - YARD_SIZE / 2}
+                y={yard.centre.y - YARD_SIZE / 2}
+                width={YARD_SIZE}
+                height={YARD_SIZE}
+                rx="0.7"
+                fill={fill}
+                stroke={active ? '#ffcf33' : DARK[color]}
+                strokeWidth={active ? 0.2 : 0.08}
+                className={active ? 'yard-active' : undefined}
+              />
+              <rect
+                x={yard.centre.x - YARD_SIZE / 2 + 0.55}
+                y={yard.centre.y - YARD_SIZE / 2 + 0.55}
+                width={YARD_SIZE - 1.1}
+                height={YARD_SIZE - 1.1}
+                rx="0.45"
+                fill={used ? '#ffffff' : '#f0f1f6'}
+              />
+              <line
+                x1={yard.centre.x}
+                y1={yard.centre.y - YARD_SIZE / 2 + 0.9}
+                x2={yard.centre.x}
+                y2={yard.centre.y + YARD_SIZE / 2 - 0.9}
+                stroke="#d6d9e6"
+                strokeWidth="0.06"
+                strokeDasharray="0.2 0.18"
+              />
+              {yard.nests.map((group, slot) => {
+                const owner = sitting.find(player => player.slotIndex === slot)
+                return group.map((nest, i) => (
+                  <circle
+                    key={`${slot}-${i}`}
+                    cx={nest.x}
+                    cy={nest.y}
+                    r="0.4"
+                    fill={owner ? PALE[owner.color] : '#eceef5'}
+                    stroke={owner ? COLORS[owner.color] : '#cdd0de'}
+                    strokeWidth="0.08"
+                    strokeDasharray={owner ? undefined : '0.16 0.12'}
+                  />
+                ))
+              })}
+            </g>
+          )
+        })}
+
+        {/* Track and home lanes */}
+        {L.cells.map(cell => (
+          <g key={cell.key}>
+            <rect
+              x={cell.x - 0.47}
+              y={cell.y - 0.47}
+              width="0.94"
+              height="0.94"
+              rx="0.13"
+              fill={cell.fill}
+              stroke={cell.stroke}
+              strokeWidth="0.05"
+              transform={`rotate(${cell.angle} ${cell.x} ${cell.y})`}
             />
-            <span>{player.name}</span>
-            {player.id === playerId && (
-              <span className="board-you-label">YOU</span>
+            {cell.safe && (
+              <polygon
+                points={starPoints(cell.x, cell.y, 0.34, 0.14)}
+                fill={cell.startColor ? '#ffffff' : '#a2a8c3'}
+                stroke={cell.startColor ? 'none' : '#7f86a6'}
+                strokeWidth="0.03"
+              />
             )}
-          </div>
+          </g>
         ))}
-      </div>
 
-      <div className="ludo-board-frame">
-        <div
-          className="ludo-grid"
-          style={{
-            transform: `rotate(${rotation}deg)`
-          }}
-        >
-          {cells}
-          <div className="centre-finish" aria-label="Ludo finishing centre">
-            <div className="finish-triangle finish-red" />
-            <div className="finish-triangle finish-blue" />
-            <div className="finish-triangle finish-green" />
-            <div className="finish-triangle finish-yellow" />
-            <div className="finish-core">★</div>
-          </div>
-        </div>
-      </div>
+        {/* Centre: one coloured triangle per arm */}
+        {L.triangles.map((triangle, k) => (
+          <polygon
+            key={`tri-${k}`}
+            points={triangle.points}
+            fill={COLORS[triangle.color]}
+            stroke="#ffffff"
+            strokeWidth="0.08"
+            strokeLinejoin="round"
+          />
+        ))}
+        <circle r="0.32" fill="#ffffff" opacity="0.9" />
+        <polygon points={starPoints(0, 0, 0.26, 0.11)} fill="#f5b400" />
 
-      <div className="board-legend">
-        <span>
-          <span className="legend-star">★</span>
-          Safe square
-        </span>
-        <span>
-          <span className="legend-dot" />
-          Your selectable pawns glow
-        </span>
-      </div>
+        {/* Pawns */}
+        {Array.from(groups.values()).flatMap(group => {
+          const offsets = stackOffsets(group.length)
+          return group.map((item, index) => {
+            const offset = offsets[Math.min(index, offsets.length - 1)]
+            const mine = item.player.id === playerId
+            const selectable =
+              mine && isMyTurn && legalMoves.includes(item.tokenIndex)
+            const baseScale = item.zone === 'cell' ? 1 : item.zone === 'finish' ? 0.42 : 0.74
+            return {
+              selectable,
+              node: (
+                <Pawn
+                  key={`${item.player.id}-${item.tokenIndex}`}
+                  x={item.at.x + (item.zone === 'cell' ? offset.dx : 0)}
+                  y={item.at.y + (item.zone === 'cell' ? offset.dy : 0)}
+                  scale={baseScale * (item.zone === 'cell' ? offset.s : 1)}
+                  color={item.player.color}
+                  selectable={selectable}
+                  mine={mine}
+                  label={`${item.player.name} pawn ${item.tokenIndex + 1}`}
+                  onClick={() => onTokenClick(item.tokenIndex)}
+                />
+              )
+            }
+          })
+        })
+          .sort((a, b) => Number(a.selectable) - Number(b.selectable))
+          .map(entry => entry.node)}
+
+        {/* Player names next to their yards */}
+        {labels.map(label => {
+          if (!label) return null
+          const { player, x, y, text, width } = label
+          const mine = player.id === playerId
+          const isTurn = currentPlayer?.id === player.id
+          const away = gameState.botControlled.includes(player.id)
+          return (
+            <g key={`label-${player.id}`}>
+              <rect
+                x={x - width / 2}
+                y={y - 0.62}
+                width={width}
+                height="1.24"
+                rx="0.62"
+                fill="#ffffff"
+                stroke={isTurn ? '#ffcf33' : COLORS[player.color]}
+                strokeWidth={isTurn ? 0.14 : 0.08}
+              />
+              <circle cx={x - width / 2 + 0.62} cy={y} r="0.46" fill={COLORS[player.color]} />
+              <text
+                x={x - width / 2 + 0.62}
+                y={y + 0.02}
+                textAnchor="middle"
+                dominantBaseline="central"
+                fontSize="0.62"
+                fontWeight="800"
+                fill="#fff"
+              >
+                {(player.avatar || player.name.slice(0, 1)).toUpperCase()}
+              </text>
+              <text
+                x={x - width / 2 + 1.3}
+                y={y + 0.03}
+                dominantBaseline="central"
+                fontSize="0.66"
+                fontWeight="700"
+                fill="#202333"
+              >
+                {text}
+                {away ? ' 🤖' : ''}
+              </text>
+              {mine && (
+                <text
+                  x={x + width / 2 - 0.45}
+                  y={y + 0.03}
+                  textAnchor="end"
+                  dominantBaseline="central"
+                  fontSize="0.5"
+                  fontWeight="800"
+                  fill={DARK[player.color]}
+                >
+                  YOU
+                </text>
+              )}
+            </g>
+          )
+        })}
+      </svg>
     </div>
   )
 }
