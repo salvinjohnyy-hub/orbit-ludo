@@ -19,6 +19,7 @@ import {
 import {
   getCurrentPlayer,
   getLegalMoves,
+  hasFinished,
   rollDie,
   TURN_DURATION_MS,
   type GameState,
@@ -57,6 +58,17 @@ type Session = {
   roomCode: string
   playerId: string
   token: string
+}
+
+const COLOR_HEX: Record<string, string> = {
+  red: '#ed444b',
+  blue: '#3284e8',
+  green: '#20a65a',
+  yellow: '#f5c542',
+  purple: '#9859db',
+  orange: '#f28b32',
+  teal: '#16a6a0',
+  pink: '#ed69a8'
 }
 
 const DICE_ICONS = [
@@ -109,6 +121,7 @@ export default function App() {
   const [displayDie, setDisplayDie] = useState(1)
   const [secondsLeft, setSecondsLeft] = useState(15)
   const [noMoveNote, setNoMoveNote] = useState('')
+  const [playersOpen, setPlayersOpen] = useState(false)
 
   const receivedMessageIds = useRef<Set<string>>(new Set())
   const chatEndRef = useRef<HTMLDivElement | null>(null)
@@ -867,8 +880,87 @@ export default function App() {
     }
   }, [lastRollStamp])
 
+  const inGame = Boolean(roomId && roomStatus !== 'waiting' && gameState)
+
+  const rollTries = gameState?.rollAttempts ?? 0
+  const dockText = !gameState
+    ? ''
+    : noMoveNote && isMyTurn && gameState.diceValue === null
+      ? `${noMoveNote}. Roll again!`
+      : noMoveNote
+        ? noMoveNote
+        : spectating
+          ? `You are watching. ${currentPlayer?.name ?? 'A player'}'s turn`
+          : botSeatMine && isMyTurn
+            ? 'A bot is playing for you'
+            : isMyTurn
+              ? gameState.diceValue === null
+                ? rollTries > 0
+                  ? `No 6 yet. Roll again (try ${rollTries + 1} of 3)`
+                  : 'Your turn. Roll the dice!'
+                : `You rolled ${gameState.diceValue}. Tap a glowing pawn`
+              : `${currentPlayer?.name ?? 'Player'}'s turn`
+
+  const playerList = gameState && (
+    <div className="player-list">
+      {gameState.players.map(player => {
+        const isCurrent = player.id === currentPlayer?.id
+        const progress = gameState.tokens[player.id] ?? []
+        const finished = progress.filter(value => hasFinished(player, value)).length
+        const missed = gameState.missedTurns[player.id] ?? 0
+
+        return (
+          <div className="player-row" key={player.id}>
+            <div
+              className="player-avatar"
+              style={{ background: COLOR_HEX[player.color] }}
+            >
+              {player.name.slice(0, 1).toUpperCase()}
+            </div>
+            <div className="player-info">
+              <div className="player-name">
+                {player.name}
+                {player.id === playerId ? ' (you)' : ''}
+              </div>
+              <div className="player-meta">
+                {finished}/4 home
+                {gameState.botControlled.includes(player.id)
+                  ? ' · BOT ACTIVE'
+                  : isAway(player.id)
+                    ? ' · OFFLINE (bot playing)'
+                    : missed > 0 ? ` · ${missed}/5 missed` : ''}
+              </div>
+            </div>
+            {isCurrent && <span className="status-pill">TURN</span>}
+            {isHost && player.id !== playerId && players.some(p => p.id === player.id) && (
+              <div className="host-player-actions">
+                <button type="button" className="mini-action" onClick={() => void transferHost(player.id)}>Make host</button>
+                <button type="button" className="mini-action mini-action-danger" onClick={() => void kickPlayer(player.id)}>Remove</button>
+              </div>
+            )}
+          </div>
+        )
+      })}
+      {spectators.length > 0 && (
+        <div className="player-meta" style={{ marginTop: 8 }}>
+          Watching: {spectators.map(person => person.name).join(', ')}
+        </div>
+      )}
+      {botSeatMine && (
+        <button
+          type="button"
+          className="button button-primary button-full"
+          style={{ marginTop: 10 }}
+          onClick={() => void handleReclaimSeat()}
+        >
+          Reclaim my seat
+        </button>
+      )}
+    </div>
+  )
+
   return (
-    <div className="app-shell">
+    <div className={`app-shell ${inGame ? 'in-game' : ''}`}>
       <div className="app-container">
         <header className="app-header">
           <div className="brand">
@@ -1165,177 +1257,129 @@ export default function App() {
                 </section>
               </div>
             ) : (
-              <div className="game-layout">
-                <main className="game-main">
-                  {gameState?.winnerId && (
+              <div className="play-screen">
+                <main className="play-main">
+                  <div className="play-top">
+                    <div className="play-top-info">
+                      <span
+                        className="turn-dot"
+                        style={{ background: currentPlayer ? COLOR_HEX[currentPlayer.color] : '#888' }}
+                      />
+                      <div>
+                        <strong>
+                          {gameState?.winnerId
+                            ? 'Game over'
+                            : currentPlayer
+                              ? `${currentPlayer.name}'s turn`
+                              : 'Game'}
+                        </strong>
+                        <div className="player-meta">
+                          Room {room}
+                          {spectating ? ' · Spectator' : ''}
+                          {isHost ? ' · Host' : ''}
+                        </div>
+                      </div>
+                    </div>
+                    <div className="play-top-actions">
+                      <button type="button" className="button button-secondary icon-button" onClick={() => void copyInvite()} aria-label="Copy invite link">
+                        <Copy size={16} />
+                      </button>
+                      <button type="button" className="button button-secondary icon-button play-players-button" onClick={() => setPlayersOpen(true)} aria-label="Players">
+                        <Users size={16} />
+                      </button>
+                      <button type="button" className="button button-secondary icon-button" onClick={() => void toggleFullscreen()} aria-label="Toggle fullscreen">
+                        <Maximize size={16} />
+                      </button>
+                      <button type="button" className="button button-secondary icon-button" onClick={() => setSound(value => !value)} aria-label="Toggle sound">
+                        {sound ? <Volume2 size={16} /> : <VolumeX size={16} />}
+                      </button>
+                      <button type="button" className="button button-danger icon-button" onClick={() => void leaveRoom()} aria-label="Leave room">
+                        <X size={16} />
+                      </button>
+                    </div>
+                  </div>
+
+                  {gameState?.winnerId ? (
                     <section className="winner-panel" role="status" aria-live="polite">
                       <div className="winner-icon">🏆</div>
                       <h2 className="winner-title">
                         {gameState.players.find(player => player.id === gameState.winnerId)?.name ?? 'A player'} wins!
                       </h2>
-                      <p className="panel-subtitle">All four pawns reached the finish.</p>
+                      <p className="panel-subtitle">All four pawns reached home.</p>
                       {isHost ? (
-                        <button
-                          type="button"
-                          className="button button-primary"
-                          onClick={() => void rematch()}
-                        >
+                        <button type="button" className="button button-primary" onClick={() => void rematch()}>
                           Play again
                         </button>
                       ) : (
                         <p className="panel-subtitle">Waiting for the host to start a new game.</p>
                       )}
                     </section>
-                  )}
-                  {gameState && !gameState.winnerId && (
-                    <LudoBoard
-                      gameState={gameState}
-                      playerId={playerId}
-                      legalMoves={legalMoves}
-                      isMyTurn={isMyTurn}
-                      onTokenClick={index => void handleTokenClick(index)}
-                    />
-                  )}
-
-                  <div className="panel" style={{ marginTop: 16 }}>
-                    <div className="game-topbar">
-                      <div className="turn-indicator">
-                        {isMyTurn
-                          ? 'Your turn'
-                          : currentPlayer
-                            ? `${currentPlayer.name} is playing`
-                            : 'Waiting'}
-                      </div>
-                      <strong>{secondsLeft}s</strong>
-                    </div>
-                    <div className="timer-track">
-                      <div
-                        className="timer-fill"
-                        style={{
-                          width: `${(secondsLeft / 15) * 100}%`
-                        }}
+                  ) : (
+                    gameState && (
+                      <LudoBoard
+                        gameState={gameState}
+                        playerId={playerId}
+                        legalMoves={legalMoves}
+                        isMyTurn={isMyTurn}
+                        onTokenClick={index => void handleTokenClick(index)}
                       />
-                    </div>
+                    )
+                  )}
 
-                    <div className="dice-area" style={{ marginTop: 16 }}>
-                      <div className={`dice-face ${rolling || remoteRolling ? 'dice-rolling' : ''}`}>
-                        <DiceIcon size={48} strokeWidth={2.2} />
+                  <div className="play-dock">
+                    <div className="dock-row">
+                      <div className={`dice-face dock-dice ${rolling || remoteRolling ? 'dice-rolling' : ''}`}>
+                        <DiceIcon size={34} strokeWidth={2.2} />
                       </div>
-
-                      <div className="panel-subtitle" style={{ margin: 0 }}>
-                        {noMoveNote
-                          ? noMoveNote
-                          : botSeatMine && isMyTurn
-                            ? 'A bot is playing for you. Press "Reclaim my seat".'
-                            : isMyTurn
-                              ? gameState?.diceValue === null
-                                ? 'Roll the dice'
-                                : `You rolled ${gameState?.diceValue}. Select a glowing pawn.`
-                              : 'Waiting for the current player'}
-                      </div>
-
                       <button
                         type="button"
-                        className="button button-primary"
+                        className="button button-primary dock-roll"
                         disabled={
                           !isMyTurn ||
                           botSeatMine ||
                           rolling ||
-                          gameState?.diceValue !== null
+                          gameState?.diceValue !== null ||
+                          Boolean(gameState?.winnerId)
                         }
                         onClick={() => void rollDice()}
                       >
-                        {rolling ? 'Rolling...' : 'Roll Dice'}
+                        {rolling ? 'Rolling…' : 'Roll'}
                       </button>
+                      <div className="dock-status">
+                        <div className="dock-text">{dockText}</div>
+                        <div className="timer-track">
+                          <div
+                            className="timer-fill"
+                            style={{ width: `${(secondsLeft / 15) * 100}%` }}
+                          />
+                        </div>
+                      </div>
+                      <strong className="dock-secs">{secondsLeft}s</strong>
                     </div>
+                    {botSeatMine && (
+                      <button
+                        type="button"
+                        className="button button-secondary button-full"
+                        style={{ marginTop: 8 }}
+                        onClick={() => void handleReclaimSeat()}
+                      >
+                        Bot is playing for you. Reclaim my seat
+                      </button>
+                    )}
                   </div>
                 </main>
 
-                <aside className="game-sidebar">
+                <aside className="play-side">
                   <section className="panel">
                     <h2 className="panel-title">Players</h2>
-                    <div className="player-list">
-                      {gameState?.players.map(player => {
-                        const isCurrent = player.id === currentPlayer?.id
-                        const progress = gameState.tokens[player.id] ?? []
-                        const finished = progress.filter(value => value === 57).length
-                        const missed = gameState.missedTurns[player.id] ?? 0
-
-                        return (
-                          <div className="player-row" key={player.id}>
-                            <div
-                              className="player-avatar"
-                              style={{
-                                background: ({
-                                  red: '#ed444b',
-                                  blue: '#3284e8',
-                                  green: '#20a65a',
-                                  yellow: '#f5c542',
-                                  purple: '#9859db',
-                                  orange: '#f28b32',
-                                  teal: '#16a6a0',
-                                  pink: '#ed69a8'
-                                } as Record<string, string>)[player.color]
-                              }}
-                            >
-                              {player.name.slice(0, 1).toUpperCase()}
-                            </div>
-                            <div className="player-info">
-                              <div className="player-name">{player.name}</div>
-                              <div className="player-meta">
-                                {finished}/4 finished
-                                {gameState.botControlled.includes(player.id)
-                                  ? ' · BOT ACTIVE'
-                                  : isAway(player.id)
-                                    ? ' · OFFLINE (bot playing)'
-                                    : missed > 0 ? ` · ${missed}/5 missed` : ''}
-                              </div>
-                            </div>
-                            {isCurrent && (
-                              <span className="status-pill">TURN</span>
-                            )}
-                            {isHost && player.id !== playerId && (
-                              <div className="host-player-actions">
-                                {players.some(p => p.id === player.id) && (
-                                  <>
-                                    <button type="button" className="mini-action" onClick={() => void transferHost(player.id)}>Make host</button>
-                                    <button type="button" className="mini-action mini-action-danger" onClick={() => void kickPlayer(player.id)}>Remove</button>
-                                  </>
-                                )}
-                              </div>
-                            )}
-                          </div>
-                        )
-                      })}
-                    </div>
+                    {playerList}
                   </section>
-
                   <section className="panel">
-                    <h2 className="panel-title">Game chat</h2>
-                    <button
-                      type="button"
-                      className="button button-secondary button-full"
-                      onClick={openChat}
-                    >
+                    <button type="button" className="button button-secondary button-full" onClick={openChat}>
                       <MessageCircle size={17} />
                       Open chat
                     </button>
                   </section>
-
-                  {gameState?.botControlled.includes(playerId) && (
-                    <section className="panel">
-                      <p className="panel-subtitle">
-                        Bot control is active for your seat. You can reclaim it.
-                      </p>
-                      <button
-                        type="button"
-                        className="button button-primary button-full"
-                        onClick={() => void handleReclaimSeat()}
-                      >
-                        Reclaim my seat
-                      </button>
-                    </section>
-                  )}
                 </aside>
               </div>
             )}
@@ -1373,6 +1417,24 @@ export default function App() {
                   YES, OBVIOUSLY 😘
                 </button>
               </div>
+            </div>
+          </div>
+        )}
+
+        {playersOpen && (
+          <div className="modal-backdrop" onClick={() => setPlayersOpen(false)}>
+            <div
+              className="modal"
+              style={{ width: 'min(440px, 100%)' }}
+              onClick={event => event.stopPropagation()}
+            >
+              <div className="game-topbar">
+                <h2 className="modal-title">Players</h2>
+                <button type="button" className="button button-secondary" onClick={() => setPlayersOpen(false)}>
+                  <X size={17} />
+                </button>
+              </div>
+              {playerList}
             </div>
           </div>
         )}
