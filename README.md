@@ -1,55 +1,46 @@
 # Orbit Ludo
 
-Orbit Ludo is a React + TypeScript + Vite multiplayer Ludo application using Supabase.
+Online Ludo for 2–8 players. React + TypeScript + Vite, Supabase (database, live updates and one Edge Function) and Vercel.
 
-## Local development
+## How it works
 
-Requires Node.js 20+.
+- The browser can only **read** the database (rooms, players, chat) so it can show live updates.
+- Every **change** (create/join a room, roll, move, timeouts, bots, kick, host transfer, chat) goes through one Supabase Edge Function called `ludo`. It checks the rules and who is allowed to act. Players cannot edit the game directly.
+- Each seat has a secret token kept in a private table (`player_secrets`). It is only used by the Edge Function.
+- Any connected browser asks the server to run a timeout or a bot move when one is due. The server only does it if it is really due, and two browsers asking at the same moment cannot cause it to happen twice.
+
+## Setup (one time)
+
+1. **Database:** Supabase → SQL Editor → paste `supabase/schema.sql` → Run. Safe to run again.
+2. **Edge Function:** Supabase → Edge Functions → *Deploy a new function* → *Via Editor*.
+   - Name: `ludo`
+   - Paste the whole of `supabase/functions/ludo/index.ts`
+   - Turn **Verify JWT** OFF for this function (the game uses its own seat tokens).
+   - Deploy.
+   - With the CLI instead: `supabase functions deploy ludo --no-verify-jwt`
+3. **Vercel/local environment variables:**
+   ```env
+   VITE_SUPABASE_URL=https://YOUR_PROJECT.supabase.co
+   VITE_SUPABASE_PUBLISHABLE_KEY=YOUR_SUPABASE_PUBLISHABLE_KEY
+   ```
+   Never put a `service_role` key in the frontend.
+4. Push the code to GitHub; Vercel rebuilds.
+
+## Development
 
 ```bash
 npm install
-npm run dev
+npm run dev          # local game
+npm run build        # production build (also type-checks)
+node tests/server.test.mjs   # rules/security tests for the Edge Function logic
+node tests/board.test.mjs    # board renders for 2-8 players and every viewer
+node scripts/build-function.mjs   # regenerate supabase/functions/ludo/index.ts after editing src/game.ts or server.part.ts
 ```
 
-## Environment variables
+`supabase/functions/ludo/index.ts` is generated from `src/game.ts` + `supabase/functions/ludo/server.part.ts`. If you change game rules, edit `src/game.ts`, run the build script, and redeploy the function.
 
-Configure these in your local `.env` file and in Vercel Project Settings:
+## Known limits
 
-```env
-VITE_SUPABASE_URL=https://YOUR_PROJECT.supabase.co
-VITE_SUPABASE_PUBLISHABLE_KEY=YOUR_SUPABASE_PUBLISHABLE_KEY
-```
-
-Never put a Supabase `service_role` key in frontend code.
-
-## Supabase database
-
-Review and run `supabase/schema.sql` in the Supabase SQL Editor. It creates the starter tables and adds the columns used by the current application without dropping existing data:
-
-- `rooms.game_state`
-- `rooms.host_player_id`
-- `room_players.is_connected`
-- `room_players.last_seen_at`
-- `room_players.reconnect_token`
-- `room_messages.player_id`
-
-The script also adds the room/player/message tables to `supabase_realtime` when that publication exists.
-
-**Security note:** the app currently uses the Supabase publishable key directly from the browser. Preserve and review your existing Row Level Security (RLS) policies and grants. Do not solve access errors by blindly allowing unrestricted public writes. A production launch should use authenticated room membership and server-side validation/RPCs for authoritative game actions.
-
-## Current implementation notes
-
-- 2–8 active player seats use four shared traditional routes and home lanes.
-- The board rotates locally so the current player sees their home quadrant at bottom-left.
-- Traditional safe stars plus the second tile after each route's start are safe.
-- Pawns animate through intermediate route squares; captured pawns animate back to base.
-- The bot takes over after five timed-out turns and remains in control until the player reclaims the seat.
-- A browser session token supports restoring the same seat after a page reload.
-
-Before deploying, run:
-
-```bash
-npm run build
-```
-
-Then test room creation/joining, chat, spectators, host actions, reconnect, 2/4/8-player games and turn timeouts using multiple browser sessions.
+- Timeouts and bots run when at least one player's browser is open. If everyone closes the game, it pauses until someone returns.
+- Rooms and room codes can be listed by anyone who has the public key (needed for live updates). There is no rate limiting.
+- Old rooms are not cleaned up automatically.
