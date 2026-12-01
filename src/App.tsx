@@ -882,6 +882,18 @@ export default function App() {
 
   const inGame = Boolean(roomId && roomStatus !== 'waiting' && gameState)
 
+  // Games made by an older server have no base/seat numbers; the new board
+  // cannot draw them.
+  const boardIsCurrent = Boolean(
+    gameState &&
+      gameState.players.every(
+        player =>
+          typeof player.armIndex === 'number' &&
+          typeof player.slotIndex === 'number' &&
+          player.slotIndex <= 1
+      )
+  )
+
   const rollTries = gameState?.rollAttempts ?? 0
   const dockText = !gameState
     ? ''
@@ -1316,13 +1328,24 @@ export default function App() {
                     </section>
                   ) : (
                     gameState && (
-                      <LudoBoard
-                        gameState={gameState}
-                        playerId={playerId}
-                        legalMoves={legalMoves}
-                        isMyTurn={isMyTurn}
-                        onTokenClick={index => void handleTokenClick(index)}
-                      />
+                      boardIsCurrent ? (
+                        <LudoBoard
+                          gameState={gameState}
+                          playerId={playerId}
+                          legalMoves={legalMoves}
+                          isMyTurn={isMyTurn}
+                          onTokenClick={index => void handleTokenClick(index)}
+                        />
+                      ) : (
+                        <section className="panel">
+                          <p className="panel-subtitle">
+                            This game was started by an older version of the
+                            server. Press the red X to leave, then create a
+                            new room. (Make sure the newest Supabase function
+                            is deployed.)
+                          </p>
+                        </section>
+                      )
                     )
                   )}
 
