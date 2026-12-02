@@ -57,6 +57,17 @@ const PALE: Record<PlayerColor, string> = {
 
 const RAD = Math.PI / 180
 
+function mix(hex: string, other: string, amount: number) {
+  const a = parseInt(hex.slice(1), 16)
+  const b = parseInt(other.slice(1), 16)
+  const channel = (shift: number) =>
+    Math.round(((a >> shift) & 255) * (1 - amount) + ((b >> shift) & 255) * amount)
+  return `#${((channel(16) << 16) | (channel(8) << 8) | channel(0)).toString(16).padStart(6, '0')}`
+}
+const lighten = (hex: string, amount: number) => mix(hex, '#ffffff', amount)
+const darken = (hex: string, amount: number) => mix(hex, '#000000', amount)
+const COLOR_KEYS = Object.keys(COLORS) as PlayerColor[]
+
 // Traditional square yards in the four corners. Every yard has room for 8
 // pawns: the left half for the first player, the right half for a second player.
 const YARD_SIZE = 5.6
@@ -77,6 +88,7 @@ type CellInfo = {
   loopIndex: number | null
   startColor: PlayerColor | null
   safe: boolean
+  arrow: { points: string; color: PlayerColor } | null
   key: string
 }
 
@@ -107,15 +119,31 @@ function buildLayout(arms: number, theta: number) {
     const safe = isSafeSquare(i)
     const isStart = i % CELLS_PER_ARM === 0
     const owner = ARM_COLORS[arms][Math.floor(i / CELLS_PER_ARM)]
+
+    // The square at the very end of an arm gets an arrow pointing to the centre.
+    let arrow: CellInfo['arrow'] = null
+    if (i === wrap(CELLS_PER_ARM * k - 2)) {
+      const a = armAngle(k) * RAD
+      const d = { x: Math.sin(a), y: -Math.cos(a) }
+      const q = { x: Math.cos(a), y: Math.sin(a) }
+      const pt = (along: number, side: number) =>
+        `${p.x + d.x * along + q.x * side},${p.y + d.y * along + q.y * side}`
+      arrow = {
+        points: `${pt(-0.3, 0)} ${pt(0.14, -0.3)} ${pt(0.14, 0.3)}`,
+        color: ARM_COLORS[arms][k]
+      }
+    }
+
     cells.push({
       x: p.x,
       y: p.y,
       angle: armAngle(k),
-      fill: isStart ? COLORS[owner] : '#ffffff',
-      stroke: isStart ? DARK[owner] : '#c9cde0',
+      fill: isStart ? `url(#g-${owner})` : '#ffffff',
+      stroke: isStart ? DARK[owner] : '#c4c9dc',
       loopIndex: i,
       startColor: isStart ? owner : null,
       safe,
+      arrow,
       key: `loop-${i}`
     })
   }
@@ -138,11 +166,12 @@ function buildLayout(arms: number, theta: number) {
         x: p.x,
         y: p.y,
         angle: armAngle(k),
-        fill: COLORS[color],
+        fill: `url(#g-${color})`,
         stroke: DARK[color],
         loopIndex: null,
         startColor: null,
         safe: false,
+        arrow: null,
         key: `lane-${k}-${i}`
       })
     }
@@ -165,7 +194,7 @@ function buildLayout(arms: number, theta: number) {
 
   // Home yards sit in the corners between two arms.
   const yards = Array.from({ length: arms }, (_, k) => {
-    const baseAngle = (armAngle(k) - 180 / arms) * RAD
+    const baseAngle = (armAngle(k) + 180 / arms) * RAD
     const centre = {
       x: YARD_DISTANCE * Math.sin(baseAngle),
       y: -YARD_DISTANCE * Math.cos(baseAngle)
@@ -246,32 +275,25 @@ function Pawn({ x, y, scale, color, selectable, mine, label, onClick }: PawnProp
       <title>{label}</title>
       {selectable && (
         <>
-          <circle r="0.64" fill="none" stroke="#202333" strokeWidth="0.2" opacity="0.35" />
-          <circle r="0.62" fill="none" stroke="#ffd23f" strokeWidth="0.14" className="pawn-ring" />
+          <circle r="0.66" fill="none" stroke="#10163a" strokeWidth="0.22" opacity="0.4" />
+          <circle r="0.64" fill="none" stroke="#ffe14d" strokeWidth="0.15" className="pawn-ring" />
         </>
       )}
       <g className={selectable ? 'pawn-bounce' : undefined}>
-        <ellipse cx="0" cy="0.36" rx="0.36" ry="0.13" fill="#000" opacity="0.25" />
+        <ellipse cx="0.04" cy="0.38" rx="0.38" ry="0.14" fill="#000" opacity="0.32" />
         <path
-          d="M -0.31 0.32 C -0.31 0.12 -0.14 0.0 -0.11 -0.17 L 0.11 -0.17 C 0.14 0.0 0.31 0.12 0.31 0.32 Z"
-          fill={COLORS[color]}
+          d="M -0.33 0.36 C -0.34 0.12 -0.14 0.02 -0.1 -0.14 L 0.1 -0.14 C 0.14 0.02 0.34 0.12 0.33 0.36 Q 0 0.45 -0.33 0.36 Z"
+          fill={`url(#pb-${color})`}
           stroke={DARK[color]}
-          strokeWidth="0.07"
+          strokeWidth="0.05"
           strokeLinejoin="round"
         />
-        <circle cx="0" cy="-0.3" r="0.21" fill={COLORS[color]} stroke={DARK[color]} strokeWidth="0.07" />
-        <ellipse cx="-0.07" cy="-0.37" rx="0.07" ry="0.045" fill="#fff" opacity="0.7" />
-        <path
-          d="M -0.2 0.22 Q 0 0.1 0.2 0.22"
-          fill="none"
-          stroke="#fff"
-          strokeOpacity="0.55"
-          strokeWidth="0.05"
-          strokeLinecap="round"
-        />
-        {mine && <circle cx="0" cy="-0.3" r="0.07" fill="#fff" />}
+        <circle cx="0" cy="-0.3" r="0.225" fill={`url(#ph-${color})`} stroke={DARK[color]} strokeWidth="0.05" />
+        <ellipse cx="-0.08" cy="-0.39" rx="0.085" ry="0.05" fill="#fff" opacity="0.8" />
+        <path d="M -0.22 0.24 Q 0 0.14 0.22 0.24" fill="none" stroke="#fff" strokeOpacity="0.45" strokeWidth="0.05" strokeLinecap="round" />
+        {mine && <circle cx="0" cy="-0.3" r="0.07" fill="#fff" opacity="0.95" />}
       </g>
-      {selectable && <circle r="0.7" fill="transparent" />}
+      {selectable && <circle r="0.72" fill="transparent" />}
     </g>
   )
 }
@@ -347,7 +369,7 @@ export default function LudoBoard({
 
   // Turn the board so the viewer's own home yard is at the bottom-left.
   // Only the picture turns: the real game positions never change.
-  const theta = viewer ? 225 - (270 + (viewer.armIndex * 360) / arms) + 180 / arms : 0
+  const theta = viewer ? 225 - (270 + (viewer.armIndex * 360) / arms + 180 / arms) : 0
 
   const L = buildLayout(arms, theta)
   const currentPlayer = getCurrentPlayer(gameState)
@@ -442,20 +464,28 @@ export default function LudoBoard({
       >
         <defs>
           <filter id="yardShadow" x="-10%" y="-10%" width="120%" height="125%">
-            <feDropShadow dx="0" dy="0.12" stdDeviation="0.14" floodColor="#000" floodOpacity="0.22" />
+            <feDropShadow dx="0" dy="0.14" stdDeviation="0.16" floodColor="#000" floodOpacity="0.35" />
           </filter>
+          {COLOR_KEYS.map(color => (
+            <g key={`defs-${color}`}>
+              <linearGradient id={`g-${color}`} x1="0" y1="0" x2="0" y2="1">
+                <stop offset="0" stopColor={lighten(COLORS[color], 0.3)} />
+                <stop offset="1" stopColor={darken(COLORS[color], 0.1)} />
+              </linearGradient>
+              <linearGradient id={`pb-${color}`} x1="0" y1="0" x2="1" y2="0">
+                <stop offset="0" stopColor={darken(COLORS[color], 0.25)} />
+                <stop offset="0.45" stopColor={lighten(COLORS[color], 0.3)} />
+                <stop offset="1" stopColor={darken(COLORS[color], 0.3)} />
+              </linearGradient>
+              <radialGradient id={`ph-${color}`} cx="0.35" cy="0.3" r="0.8">
+                <stop offset="0" stopColor="#ffffff" />
+                <stop offset="0.3" stopColor={lighten(COLORS[color], 0.25)} />
+                <stop offset="0.65" stopColor={COLORS[color]} />
+                <stop offset="1" stopColor={darken(COLORS[color], 0.35)} />
+              </radialGradient>
+            </g>
+          ))}
         </defs>
-
-        <rect
-          x={minX - pad}
-          y={minY - pad}
-          width={maxX - minX + pad * 2}
-          height={maxY - minY + pad * 2}
-          rx="0.8"
-          fill="#fffaf0"
-          stroke="#e6dcc3"
-          strokeWidth="0.1"
-        />
 
         {/* Home yards: room for 8 pawns (two players) in every yard */}
         {L.yards.map((yard, k) => {
@@ -463,7 +493,7 @@ export default function LudoBoard({
           const color = yard.color
           const active = sitting.some(player => currentPlayer?.id === player.id)
           const used = sitting.length > 0
-          const fill = used ? COLORS[color] : '#d9dbe6'
+          const fill = used ? `url(#g-${color})` : '#cfd3e3'
           return (
             <g key={`yard-${k}`} filter="url(#yardShadow)">
               <rect
@@ -471,7 +501,7 @@ export default function LudoBoard({
                 y={yard.centre.y - YARD_SIZE / 2}
                 width={YARD_SIZE}
                 height={YARD_SIZE}
-                rx="0.7"
+                rx="0.9"
                 fill={fill}
                 stroke={active ? '#ffcf33' : DARK[color]}
                 strokeWidth={active ? 0.2 : 0.08}
@@ -482,8 +512,10 @@ export default function LudoBoard({
                 y={yard.centre.y - YARD_SIZE / 2 + 0.55}
                 width={YARD_SIZE - 1.1}
                 height={YARD_SIZE - 1.1}
-                rx="0.45"
-                fill={used ? '#ffffff' : '#f0f1f6'}
+                rx="0.6"
+                fill={used ? '#ffffff' : '#eceef6'}
+                stroke={used ? '#00000018' : 'none'}
+                strokeWidth="0.06"
               />
               <line
                 x1={yard.centre.x}
@@ -497,16 +529,18 @@ export default function LudoBoard({
               {yard.nests.map((group, slot) => {
                 const owner = sitting.find(player => player.slotIndex === slot)
                 return group.map((nest, i) => (
-                  <circle
-                    key={`${slot}-${i}`}
-                    cx={nest.x}
-                    cy={nest.y}
-                    r="0.4"
-                    fill={owner ? PALE[owner.color] : '#eceef5'}
-                    stroke={owner ? COLORS[owner.color] : '#cdd0de'}
-                    strokeWidth="0.08"
-                    strokeDasharray={owner ? undefined : '0.16 0.12'}
-                  />
+                  <g key={`${slot}-${i}`}>
+                    <circle cx={nest.x} cy={nest.y} r="0.44" fill={owner ? '#a9aec4' : '#dfe2ee'} />
+                    <circle
+                      cx={nest.x}
+                      cy={nest.y + 0.03}
+                      r="0.36"
+                      fill={owner ? '#cdd1e1' : '#eef0f7'}
+                      stroke={owner ? 'none' : '#c6cadb'}
+                      strokeWidth="0.05"
+                      strokeDasharray={owner ? undefined : '0.14 0.1'}
+                    />
+                  </g>
                 ))
               })}
             </g>
@@ -529,10 +563,20 @@ export default function LudoBoard({
             />
             {cell.safe && (
               <polygon
-                points={starPoints(cell.x, cell.y, 0.34, 0.14)}
-                fill={cell.startColor ? '#ffffff' : '#a2a8c3'}
-                stroke={cell.startColor ? 'none' : '#7f86a6'}
-                strokeWidth="0.03"
+                points={starPoints(cell.x, cell.y, 0.36, 0.15)}
+                fill={cell.startColor ? '#ffffff' : '#d3d7e6'}
+                stroke={cell.startColor ? DARK[cell.startColor] : '#8f97b8'}
+                strokeWidth="0.04"
+                strokeLinejoin="round"
+              />
+            )}
+            {cell.arrow && (
+              <polygon
+                points={cell.arrow.points}
+                fill={COLORS[cell.arrow.color]}
+                stroke={DARK[cell.arrow.color]}
+                strokeWidth="0.04"
+                strokeLinejoin="round"
               />
             )}
           </g>
@@ -543,7 +587,7 @@ export default function LudoBoard({
           <polygon
             key={`tri-${k}`}
             points={triangle.points}
-            fill={COLORS[triangle.color]}
+            fill={`url(#g-${triangle.color})`}
             stroke="#ffffff"
             strokeWidth="0.08"
             strokeLinejoin="round"
