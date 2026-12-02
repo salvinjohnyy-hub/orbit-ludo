@@ -50,8 +50,9 @@ export type GameState = {
   winnerId: string | null
   turnStartedAt: number
 
-  // Failed tries to roll a 6 this turn (when every pawn is still in the base).
-  rollAttempts?: number
+  // How many dice rolls a player made (with 2+ pawns in the base) since
+  // their last 6. Used to make a 6 come around often enough.
+  sixDrought?: Record<string, number>
 
   // Multiplayer turn information
   missedTurns: Record<string, number>
@@ -116,11 +117,16 @@ export const TOKENS_PER_PLAYER = 4
 export const MAX_PLAYERS = 8
 export const MIN_PLAYERS = 2
 export const HOME_POSITION = -1
-export const MAX_ROLL_ATTEMPTS = 3
 
-// A square is safe when its place inside its arm is: the start square (0),
-// the square after it (1), or the star square (8).
-export const SAFE_OFFSETS = [0, 1, 8]
+// The dice is fair, except for a player who has 2 or more pawns waiting in the
+// base: each roll without a 6 makes the next 6 more likely, and the 10th roll
+// is always a 6. So a 6 shows up often, but still randomly.
+export const SIX_BOOST_PER_ROLL = 0.04
+export const SIX_GUARANTEED_AFTER = 9
+
+// Traditional safe squares: every start square (0) and every star square,
+// which is 8 steps after a start square (8).
+export const SAFE_OFFSETS = [0, 8]
 
 export const BOT_MISSED_TURN_LIMIT = 5
 export const TURN_DURATION_MS = 15000
@@ -274,7 +280,6 @@ export function createInitialGameState(
     diceValue: null,
     winnerId: null,
     turnStartedAt: Date.now(),
-    rollAttempts: 0,
     missedTurns,
     botControlled: [],
     finishedPlayers: []
@@ -575,7 +580,6 @@ export function moveToken(
       ? player.id
       : null,
     turnStartedAt: Date.now(),
-    rollAttempts: 0,
     missedTurns,
     lastMove: {
       playerId: player.id,
@@ -624,15 +628,51 @@ export function setDiceValue(
     throw new Error('The dice has already been rolled.')
   }
 
+  const inBase = (state.tokens[player.id] ?? []).filter(
+    progress => progress === HOME_POSITION
+  ).length
+  const drought = state.sixDrought?.[player.id] ?? 0
+
   return {
     ...state,
     diceValue: value,
+    sixDrought: {
+      ...(state.sixDrought ?? {}),
+      [player.id]:
+        value === 6 ? 0 : inBase >= 2 ? drought + 1 : drought
+    },
     lastRoll: {
       playerId: player.id,
       value,
       timestamp: Date.now()
     }
   }
+}
+
+// Picks the next dice value for the current player (see SIX_BOOST_PER_ROLL).
+export function pickDiceValue(
+  state: GameState,
+  random: () => number = Math.random
+): number {
+  const player = getCurrentPlayer(state)
+  const inBase = player
+    ? (state.tokens[player.id] ?? []).filter(
+        progress => progress === HOME_POSITION
+      ).length
+    : 0
+
+  if (player && inBase >= 2) {
+    const drought = state.sixDrought?.[player.id] ?? 0
+    const chance =
+      drought >= SIX_GUARANTEED_AFTER
+        ? 1
+        : 1 / 6 + SIX_BOOST_PER_ROLL * drought
+
+    if (random() < chance) return 6
+    return 1 + Math.floor(random() * 5)
+  }
+
+  return 1 + Math.floor(random() * 6)
 }
 
 export function skipTurn(
@@ -649,7 +689,6 @@ export function skipTurn(
   return {
     ...state,
     diceValue: null,
-    rollAttempts: 0,
     turnIndex: getNextTurnIndex(state),
     turnStartedAt: Date.now()
   }
@@ -657,40 +696,25 @@ export function skipTurn(
 
 // Handles a dice roll for the current player.
 //  - If a pawn can move, the player now has to choose one.
-//  - If nothing can move and every pawn is still in the base, the player
-//    gets up to 3 tries to roll a 6 before the turn passes (traditional rule).
 //  - Otherwise the turn passes.
 export function applyRoll(
   state: GameState,
   value: number
 ): GameState {
   const rolled = setDiceValue(state, value)
-  const player = getCurrentPlayer(rolled)!
 
   if (getLegalMoves(rolled, value).length > 0) {
     return { ...rolled, turnStartedAt: Date.now() }
   }
 
-  const allInBase = (rolled.tokens[player.id] ?? []).every(
-    progress =>
-      progress === HOME_POSITION || hasFinished(player, progress)
-  )
-  const attempts = (rolled.rollAttempts ?? 0) + 1
-  const markNoMoves = (s: GameState): GameState => ({
-    ...s,
-    lastRoll: s.lastRoll ? { ...s.lastRoll, noMoves: true } : s.lastRoll
-  })
+  const passed = skipTurn(rolled)
 
-  if (allInBase && attempts < MAX_ROLL_ATTEMPTS) {
-    return markNoMoves({
-      ...rolled,
-      diceValue: null,
-      rollAttempts: attempts,
-      turnStartedAt: Date.now()
-    })
+  return {
+    ...passed,
+    lastRoll: passed.lastRoll
+      ? { ...passed.lastRoll, noMoves: true }
+      : passed.lastRoll
   }
-
-  return markNoMoves(skipTurn(rolled))
 }
 
 export function getPlayerProgress(
