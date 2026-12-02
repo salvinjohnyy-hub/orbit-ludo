@@ -1087,3 +1087,78 @@ button:disabled {
     max-height: calc(100dvh - 170px);
   }
 }
+
+/* ===== Vibrant game table (Ludo Club style) ===== */
+.chat-message-system {
+  align-self: center;
+  max-width: 94%;
+  background: #fff6d6;
+  border: 1px solid #f0d98a;
+  color: #5b4400;
+  text-align: center;
+  font-size: 13px;
+}
+.app-shell.in-game {
+  background-color: #2250c8;
+  background-image:
+    radial-gradient(circle at 50% 35%, #4a7cf0 0%, #2756d0 45%, #17338f 100%),
+    radial-gradient(#0f2a7d55 2.2px, transparent 2.6px);
+  background-size: 100% 100%, 26px 26px;
+  background-blend-mode: normal, multiply;
+}
+.in-game .play-top-info strong,
+.in-game .dock-text,
+.in-game .dock-secs {
+  color: #ffffff;
+  text-shadow: 0 1px 2px #0a1a5a99;
+}
+.in-game .play-top .player-meta {
+  color: #c9d6ff;
+}
+.in-game .play-top .button-secondary {
+  background: rgba(255, 255, 255, 0.18);
+  border: 1px solid rgba(255, 255, 255, 0.35);
+  color: #ffffff;
+}
+.in-game .play-top .button-danger {
+  background: #ff5a5f;
+  border: 1px solid #ffb3b5;
+  color: #ffffff;
+}
+.in-game .turn-dot {
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  border: 2px solid #ffffff;
+  box-shadow: 0 0 10px #ffffffaa;
+  flex-shrink: 0;
+}
+.play-dock {
+  background: linear-gradient(180deg, rgba(14, 36, 112, 0.78), rgba(9, 24, 84, 0.86));
+  border: 1px solid rgba(255, 255, 255, 0.3);
+  box-shadow: 0 8px 22px #0a1a5a66;
+  backdrop-filter: blur(6px);
+}
+.in-game .dock-dice.dice-face {
+  background: linear-gradient(180deg, #ffffff, #e8ebf5);
+  box-shadow: 0 4px 0 #b9c0d8, 0 8px 16px #0a1a5a66;
+}
+.in-game .dock-roll {
+  background: linear-gradient(180deg, #ffe066, #ff9f1c);
+  color: #3a2300;
+  font-weight: 800;
+  border: 1px solid #fff0a8;
+  box-shadow: 0 4px 0 #c46a00, 0 8px 16px #0a1a5a55;
+}
+.in-game .dock-roll:disabled {
+  background: linear-gradient(180deg, #9fb0e6, #7384c4);
+  color: #e7ecff;
+  box-shadow: 0 3px 0 #54629b;
+  opacity: 0.85;
+}
+.in-game .timer-track {
+  background: rgba(255, 255, 255, 0.22);
+}
+.orbit-svg {
+  filter: none;
+}
