@@ -894,22 +894,17 @@ export default function App() {
       )
   )
 
-  const rollTries = gameState?.rollAttempts ?? 0
   const dockText = !gameState
     ? ''
-    : noMoveNote && isMyTurn && gameState.diceValue === null
-      ? `${noMoveNote}. Roll again!`
-      : noMoveNote
-        ? noMoveNote
-        : spectating
+    : noMoveNote
+      ? noMoveNote
+      : spectating
           ? `You are watching. ${currentPlayer?.name ?? 'A player'}'s turn`
           : botSeatMine && isMyTurn
             ? 'A bot is playing for you'
             : isMyTurn
               ? gameState.diceValue === null
-                ? rollTries > 0
-                  ? `No 6 yet. Roll again (try ${rollTries + 1} of 3)`
-                  : 'Your turn. Roll the dice!'
+                ? 'Your turn. Roll the dice!'
                 : `You rolled ${gameState.diceValue}. Tap a glowing pawn`
               : `${currentPlayer?.name ?? 'Player'}'s turn`
 
@@ -1233,13 +1228,15 @@ export default function App() {
                       {chat.map(item => (
                         <div
                           className={`chat-message ${
-                            item.player_id === playerId
-                              ? 'chat-message-mine'
-                              : ''
+                            !item.player_id
+                              ? 'chat-message-system'
+                              : item.player_id === playerId
+                                ? 'chat-message-mine'
+                                : ''
                           }`}
                           key={item.id}
                         >
-                          <div className="chat-author">{item.display_name}</div>
+                          {item.player_id && <div className="chat-author">{item.display_name}</div>}
                           <div className="chat-text">{item.body}</div>
                         </div>
                       ))}
@@ -1482,8 +1479,17 @@ export default function App() {
               <div className="chat-panel">
                 <div className="chat-messages">
                   {chat.map(item => (
-                    <div className="chat-message" key={item.id}>
-                      <div className="chat-author">{item.display_name}</div>
+                    <div
+                      className={`chat-message ${
+                        !item.player_id
+                          ? 'chat-message-system'
+                          : item.player_id === playerId
+                            ? 'chat-message-mine'
+                            : ''
+                      }`}
+                      key={item.id}
+                    >
+                      {item.player_id && <div className="chat-author">{item.display_name}</div>}
                       <div className="chat-text">{item.body}</div>
                     </div>
                   ))}
