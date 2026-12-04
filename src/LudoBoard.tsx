@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { memo, useEffect, useRef, useState } from 'react'
 
 import {
   ARM_COLORS,
@@ -18,6 +18,15 @@ type Props = {
   legalMoves: number[]
   isMyTurn: boolean
   onTokenClick: (index: number) => void
+
+  // The dice sits next to the player whose turn it is.
+  diceHolderId: string | null
+  diceValue: number | null
+  diceRolling: boolean
+  canRoll: boolean
+  onRoll: () => void
+  secondsLeft: number
+  showTimer: boolean
 }
 
 type Pt = { x: number; y: number }
@@ -267,7 +276,11 @@ function Pawn({ x, y, scale, color, selectable, mine, label, onClick }: PawnProp
   return (
     <g
       transform={`translate(${x} ${y}) scale(${scale})`}
-      style={{ cursor: selectable ? 'pointer' : 'default' }}
+      style={{
+        transform: `translate(${x}px, ${y}px) scale(${scale})`,
+        transition: 'transform 90ms linear',
+        cursor: selectable ? 'pointer' : 'default'
+      }}
       onClick={selectable ? onClick : undefined}
       role={selectable ? 'button' : undefined}
       aria-label={label}
@@ -298,20 +311,105 @@ function Pawn({ x, y, scale, color, selectable, mine, label, onClick }: PawnProp
   )
 }
 
-export default function LudoBoard({
+const PIPS: Record<number, Array<[number, number]>> = {
+  1: [[0, 0]],
+  2: [[-0.55, -0.55], [0.55, 0.55]],
+  3: [[-0.55, -0.55], [0, 0], [0.55, 0.55]],
+  4: [[-0.55, -0.55], [0.55, -0.55], [-0.55, 0.55], [0.55, 0.55]],
+  5: [[-0.55, -0.55], [0.55, -0.55], [0, 0], [-0.55, 0.55], [0.55, 0.55]],
+  6: [[-0.55, -0.6], [0.55, -0.6], [-0.55, 0], [0.55, 0], [-0.55, 0.6], [0.55, 0.6]]
+}
+
+type DiceProps = {
+  x: number
+  y: number
+  value: number | null
+  rolling: boolean
+  canRoll: boolean
+  color: PlayerColor
+  secondsLeft: number
+  showTimer: boolean
+  onRoll: () => void
+}
+
+function Dice({ x, y, value, rolling, canRoll, color, secondsLeft, showTimer, onRoll }: DiceProps) {
+  const pips = value ? PIPS[value] ?? [] : []
+  const timerColor = secondsLeft > 8 ? '#5ee08a' : secondsLeft > 4 ? '#ffc94d' : '#ff5a5f'
+
+  return (
+    <g
+      transform={`translate(${x} ${y})`}
+      style={{ cursor: canRoll ? 'pointer' : 'default' }}
+      onClick={canRoll ? onRoll : undefined}
+      role={canRoll ? 'button' : undefined}
+      aria-label={canRoll ? 'Roll the dice' : 'Dice'}
+    >
+      <ellipse cx="0.05" cy="1.42" rx="1.05" ry="0.26" fill="#000" opacity="0.3" />
+      <circle r="1.5" fill={COLORS[color]} opacity="0.3" />
+      {canRoll && (
+        <rect x="-1.42" y="-1.42" width="2.84" height="2.84" rx="0.8" fill="none" stroke="#ffe14d" strokeWidth="0.17" className="dice-glow" />
+      )}
+      <g className={rolling ? 'dice-tumble' : 'dice-pop'} key={rolling ? 'rolling' : `v${value}`}>
+        <rect x="-1.15" y="-0.97" width="2.3" height="2.3" rx="0.58" fill="#9aa3c4" />
+        <rect x="-1.15" y="-1.15" width="2.3" height="2.3" rx="0.58" fill="url(#diceFace)" stroke="#ffffff" strokeWidth="0.07" />
+        <rect x="-0.98" y="-0.98" width="1.96" height="1.96" rx="0.46" fill="none" stroke="#1c2350" strokeOpacity="0.07" strokeWidth="0.05" />
+        <ellipse cx="-0.5" cy="-0.84" rx="0.62" ry="0.2" fill="#fff" opacity="0.7" transform="rotate(-14 -0.5 -0.84)" />
+        {pips.map(([px, py], i) => (
+          <g key={i}>
+            <circle cx={px} cy={py + 0.04} r="0.23" fill="#0b1240" opacity="0.25" />
+            <circle cx={px} cy={py} r="0.22" fill="url(#diceDot)" />
+            <circle cx={px - 0.06} cy={py - 0.07} r="0.06" fill="#fff" opacity="0.55" />
+          </g>
+        ))}
+        {!value && (
+          <text x="0" y="0.06" textAnchor="middle" dominantBaseline="central" fontSize="1.35" fontWeight="900" fill="#3a4580">
+            ?
+          </text>
+        )}
+      </g>
+      {showTimer && (
+        <g>
+          <rect x="-1.15" y="1.78" width="2.3" height="0.26" rx="0.13" fill="#ffffff" opacity="0.3" />
+          <rect x="-1.15" y="1.78" width={Math.max(0, Math.min(1, secondsLeft / 15)) * 2.3} height="0.26" rx="0.13" fill={timerColor} />
+          <text x="0" y="2.62" textAnchor="middle" fontSize="0.58" fontWeight="800" fill="#ffffff" stroke="#0b1a5a" strokeWidth="0.08" paintOrder="stroke">
+            {secondsLeft}s
+          </text>
+        </g>
+      )}
+      <rect x="-1.5" y="-1.5" width="3" height="3" fill="transparent" />
+    </g>
+  )
+}
+
+function LudoBoardView({
   gameState,
   playerId,
   legalMoves,
   isMyTurn,
-  onTokenClick
+  onTokenClick,
+  diceHolderId,
+  diceValue,
+  diceRolling,
+  canRoll,
+  onRoll,
+  secondsLeft,
+  showTimer
 }: Props) {
   const [animatedProgress, setAnimatedProgress] = useState<Record<string, number>>({})
-  const lastAnimatedMove = useRef<number | null>(null)
+  const firstRun = useRef(true)
+  const last = gameState.lastMove
+  const moveSignature = last
+    ? `${last.playerId}:${last.tokenIndex}:${last.from}:${last.to}:${last.capturedTokens?.length ?? 0}`
+    : ''
 
   useEffect(() => {
     const move = gameState.lastMove
-    if (!move?.timestamp || lastAnimatedMove.current === move.timestamp) return
-    lastAnimatedMove.current = move.timestamp
+    if (!move || !moveSignature) return
+    if (firstRun.current) {
+      firstRun.current = false
+      // Just opened or refreshed the page: do not replay an old move.
+      if (Math.abs(Date.now() - move.timestamp) > 6000) return
+    }
     let cancelled = false
     const timers: number[] = []
     const updates: Record<string, number> = {}
@@ -335,7 +433,7 @@ export default function LudoBoard({
       steps.forEach((value, index) => {
         const timer = window.setTimeout(() => {
           if (!cancelled) setAnimatedProgress(current => ({ ...current, [key]: value }))
-        }, (index + 1) * 115)
+        }, (index + 1) * 95)
         timers.push(timer)
       })
       const finish = window.setTimeout(() => {
@@ -344,7 +442,7 @@ export default function LudoBoard({
           delete next[key]
           return next
         })
-      }, (steps.length + 1) * 115)
+      }, (steps.length + 1) * 95)
       timers.push(finish)
     }
 
@@ -362,7 +460,7 @@ export default function LudoBoard({
         return next
       })
     }
-  }, [gameState.lastMove?.timestamp])
+  }, [moveSignature])
 
   const arms = gameState.arms ?? 4
   const viewer = gameState.players.find(player => player.id === playerId)
@@ -433,16 +531,23 @@ export default function LudoBoard({
   L.cells.forEach(cell => grow(cell.x, cell.y, 0.6))
 
   const yardHalf = (YARD_SIZE / 2) * Math.SQRT2
+  const diceSpots: Record<number, Pt> = {}
   const labels = L.yards.flatMap((yard, k) => {
     const sitting = [...(playersByArm.get(k) ?? [])].sort((a, b) => a.slotIndex - b.slotIndex)
     const below = yard.centre.y >= 0
     const half = YARD_SIZE / 2
 
+    // The dice sits in the free space at the end of the arm, between the two yards.
+    const spotY = below ? 9.3 : -10.8
+    diceSpots[k] = { x: 0, y: spotY }
+    grow(-1.6, spotY - 1.6)
+    grow(1.6, spotY + 3.0)
+
     return sitting.map((player, index) => {
       const step = 0.75 + index * 1.45
       const y = yard.centre.y + (below ? half + step : -half - step)
-      const text = player.name.length > 12 ? `${player.name.slice(0, 11)}…` : player.name
-      const width = 1.5 + text.length * 0.52 + (player.id === playerId ? 1.6 : 0)
+      const text = player.name.length > 8 ? `${player.name.slice(0, 7)}…` : player.name
+      const width = Math.min(5.6, 1.6 + text.length * 0.5)
       grow(yard.centre.x - width / 2, y, 0.8)
       grow(yard.centre.x + width / 2, y, 0.8)
       return { player, x: yard.centre.x, y, text, width }
@@ -450,7 +555,12 @@ export default function LudoBoard({
   })
   L.yards.forEach(yard => grow(yard.centre.x, yard.centre.y, yardHalf + 0.2))
 
-  const pad = 0.45
+  const holder = diceHolderId
+    ? gameState.players.find(player => player.id === diceHolderId) ?? null
+    : null
+  const holderSpot = holder ? diceSpots[holder.armIndex] : null
+
+  const pad = 0.2
   const viewBox = `${minX - pad} ${minY - pad} ${maxX - minX + pad * 2} ${maxY - minY + pad * 2}`
 
   return (
@@ -463,9 +573,15 @@ export default function LudoBoard({
         aria-label="Ludo board"
       >
         <defs>
-          <filter id="yardShadow" x="-10%" y="-10%" width="120%" height="125%">
-            <feDropShadow dx="0" dy="0.14" stdDeviation="0.16" floodColor="#000" floodOpacity="0.35" />
-          </filter>
+          <linearGradient id="diceFace" x1="0" y1="0" x2="1" y2="1">
+            <stop offset="0" stopColor="#ffffff" />
+            <stop offset="0.6" stopColor="#eef1fa" />
+            <stop offset="1" stopColor="#d3d9ee" />
+          </linearGradient>
+          <radialGradient id="diceDot" cx="0.4" cy="0.35" r="0.8">
+            <stop offset="0" stopColor="#4a5594" />
+            <stop offset="1" stopColor="#0b1240" />
+          </radialGradient>
           {COLOR_KEYS.map(color => (
             <g key={`defs-${color}`}>
               <linearGradient id={`g-${color}`} x1="0" y1="0" x2="0" y2="1">
@@ -495,7 +611,16 @@ export default function LudoBoard({
           const used = sitting.length > 0
           const fill = used ? `url(#g-${color})` : '#cfd3e3'
           return (
-            <g key={`yard-${k}`} filter="url(#yardShadow)">
+            <g key={`yard-${k}`}>
+              <rect
+                x={yard.centre.x - YARD_SIZE / 2 + 0.08}
+                y={yard.centre.y - YARD_SIZE / 2 + 0.2}
+                width={YARD_SIZE}
+                height={YARD_SIZE}
+                rx="0.9"
+                fill="#0a1a5a"
+                opacity="0.35"
+              />
               <rect
                 x={yard.centre.x - YARD_SIZE / 2}
                 y={yard.centre.y - YARD_SIZE / 2}
@@ -596,35 +721,45 @@ export default function LudoBoard({
         <circle r="0.32" fill="#ffffff" opacity="0.9" />
         <polygon points={starPoints(0, 0, 0.26, 0.11)} fill="#f5b400" />
 
-        {/* Pawns */}
-        {Array.from(groups.values()).flatMap(group => {
+        {/* Pawns (always drawn in the same order so they can slide smoothly) */}
+        {placed.map(item => {
+          const key = `${item.zone}:${item.at.x.toFixed(2)},${item.at.y.toFixed(2)}`
+          const group = groups.get(key) ?? [item]
           const offsets = stackOffsets(group.length)
-          return group.map((item, index) => {
-            const offset = offsets[Math.min(index, offsets.length - 1)]
-            const mine = item.player.id === playerId
-            const selectable =
-              mine && isMyTurn && legalMoves.includes(item.tokenIndex)
-            const baseScale = item.zone === 'cell' ? 1 : item.zone === 'finish' ? 0.42 : 0.74
-            return {
-              selectable,
-              node: (
-                <Pawn
-                  key={`${item.player.id}-${item.tokenIndex}`}
-                  x={item.at.x + (item.zone === 'cell' ? offset.dx : 0)}
-                  y={item.at.y + (item.zone === 'cell' ? offset.dy : 0)}
-                  scale={baseScale * (item.zone === 'cell' ? offset.s : 1)}
-                  color={item.player.color}
-                  selectable={selectable}
-                  mine={mine}
-                  label={`${item.player.name} pawn ${item.tokenIndex + 1}`}
-                  onClick={() => onTokenClick(item.tokenIndex)}
-                />
-              )
-            }
-          })
-        })
-          .sort((a, b) => Number(a.selectable) - Number(b.selectable))
-          .map(entry => entry.node)}
+          const offset = offsets[Math.min(group.indexOf(item), offsets.length - 1)]
+          const mine = item.player.id === playerId
+          const selectable =
+            mine && isMyTurn && legalMoves.includes(item.tokenIndex)
+          const baseScale = item.zone === 'cell' ? 1.08 : item.zone === 'finish' ? 0.42 : 0.78
+          return (
+            <Pawn
+              key={`${item.player.id}-${item.tokenIndex}`}
+              x={item.at.x + (item.zone === 'cell' ? offset.dx : 0)}
+              y={item.at.y + (item.zone === 'cell' ? offset.dy : 0)}
+              scale={baseScale * (item.zone === 'cell' ? offset.s : 1)}
+              color={item.player.color}
+              selectable={selectable}
+              mine={mine}
+              label={`${item.player.name} pawn ${item.tokenIndex + 1}`}
+              onClick={() => onTokenClick(item.tokenIndex)}
+            />
+          )
+        })}
+
+        {/* The dice, next to the player whose turn it is */}
+        {holderSpot && (
+          <Dice
+            x={holderSpot.x}
+            y={holderSpot.y}
+            value={diceValue}
+            rolling={diceRolling}
+            canRoll={canRoll}
+            color={holder!.color}
+            secondsLeft={secondsLeft}
+            showTimer={showTimer}
+            onRoll={onRoll}
+          />
+        )}
 
         {/* Player names next to their yards */}
         {labels.map(label => {
@@ -642,8 +777,8 @@ export default function LudoBoard({
                 height="1.24"
                 rx="0.62"
                 fill="#ffffff"
-                stroke={isTurn ? '#ffcf33' : COLORS[player.color]}
-                strokeWidth={isTurn ? 0.14 : 0.08}
+                stroke={isTurn ? '#ffcf33' : mine ? '#ffffff' : COLORS[player.color]}
+                strokeWidth={isTurn ? 0.16 : mine ? 0.14 : 0.08}
               />
               <circle cx={x - width / 2 + 0.62} cy={y} r="0.46" fill={COLORS[player.color]} />
               <text
@@ -651,36 +786,23 @@ export default function LudoBoard({
                 y={y + 0.02}
                 textAnchor="middle"
                 dominantBaseline="central"
-                fontSize="0.62"
+                fontSize={mine ? 0.4 : 0.62}
                 fontWeight="800"
                 fill="#fff"
               >
-                {(player.avatar || player.name.slice(0, 1)).toUpperCase()}
+                {mine ? 'YOU' : (player.avatar || player.name.slice(0, 1)).toUpperCase()}
               </text>
               <text
                 x={x - width / 2 + 1.3}
                 y={y + 0.03}
                 dominantBaseline="central"
-                fontSize="0.66"
+                fontSize="0.64"
                 fontWeight="700"
                 fill="#202333"
               >
                 {text}
                 {away ? ' 🤖' : ''}
               </text>
-              {mine && (
-                <text
-                  x={x + width / 2 - 0.45}
-                  y={y + 0.03}
-                  textAnchor="end"
-                  dominantBaseline="central"
-                  fontSize="0.5"
-                  fontWeight="800"
-                  fill={DARK[player.color]}
-                >
-                  YOU
-                </text>
-              )}
             </g>
           )
         })}
@@ -688,3 +810,6 @@ export default function LudoBoard({
     </div>
   )
 }
+
+const LudoBoard = memo(LudoBoardView)
+export default LudoBoard
