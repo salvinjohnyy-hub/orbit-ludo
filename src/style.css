@@ -1,4 +1,3 @@
-
 :root {
   font-family: Inter, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
   color: #202333;
@@ -1161,4 +1160,162 @@ button:disabled {
 }
 .orbit-svg {
   filter: none;
+}
+
+/* ===== Dice next to the player, chat you cannot miss ===== */
+.dice-tumble {
+  animation: dice-tumble 0.5s linear infinite;
+  transform-box: fill-box;
+  transform-origin: center;
+}
+@keyframes dice-tumble {
+  0% { transform: rotate(0deg) scale(1); }
+  25% { transform: rotate(90deg) scale(1.12) translateY(-0.15px); }
+  50% { transform: rotate(180deg) scale(1); }
+  75% { transform: rotate(270deg) scale(1.12) translateY(-0.15px); }
+  100% { transform: rotate(360deg) scale(1); }
+}
+.dice-pop {
+  animation: dice-pop 0.38s cubic-bezier(0.2, 1.6, 0.4, 1);
+  transform-box: fill-box;
+  transform-origin: center;
+}
+@keyframes dice-pop {
+  0% { transform: scale(0.7) rotate(-14deg); }
+  100% { transform: scale(1) rotate(0deg); }
+}
+.dice-glow {
+  animation: dice-glow 0.9s ease-in-out infinite;
+}
+@keyframes dice-glow {
+  0%, 100% { stroke-opacity: 1; }
+  50% { stroke-opacity: 0.35; }
+}
+.play-dock {
+  padding: 6px 12px;
+  text-align: center;
+}
+.dock-text {
+  margin: 0;
+}
+.dock-text-go {
+  color: #ffe14d !important;
+  animation: dock-go 1s ease-in-out infinite;
+}
+@keyframes dock-go {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.6; }
+}
+
+.chat-top-button {
+  position: relative;
+  background: #ffffff;
+  border: 1px solid #ffffff;
+  color: #2250c8;
+}
+.chat-top-button.has-unread {
+  background: #ffcf33;
+  border-color: #fff0a8;
+  color: #3a2300;
+  animation: chat-shake 1.4s ease-in-out infinite;
+}
+@keyframes chat-shake {
+  0%, 60%, 100% { transform: rotate(0deg); }
+  66% { transform: rotate(-14deg); }
+  72% { transform: rotate(12deg); }
+  78% { transform: rotate(-10deg); }
+  84% { transform: rotate(8deg); }
+  90% { transform: rotate(0deg); }
+}
+.chat-badge {
+  position: absolute;
+  top: -7px;
+  right: -7px;
+  min-width: 20px;
+  height: 20px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: #ff3b3b;
+  color: #ffffff;
+  font-size: 12px;
+  font-weight: 800;
+  display: grid;
+  place-items: center;
+  border: 2px solid #ffffff;
+  box-shadow: 0 2px 6px #0006;
+}
+.chat-toast {
+  position: fixed;
+  top: calc(env(safe-area-inset-top, 0px) + 62px);
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 90;
+  width: min(92vw, 440px);
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 11px 14px;
+  border: 0;
+  border-left: 6px solid #ffcf33;
+  border-radius: 14px;
+  background: #ffffff;
+  color: #1b1f3b;
+  text-align: left;
+  font: inherit;
+  font-size: 14px;
+  box-shadow: 0 12px 30px #0a1a5a77;
+  cursor: pointer;
+  animation: toast-in 0.3s ease-out;
+}
+.chat-toast svg {
+  flex-shrink: 0;
+  color: #2250c8;
+}
+.chat-toast-text {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+@keyframes toast-in {
+  from { opacity: 0; transform: translate(-50%, -16px); }
+  to { opacity: 1; transform: translate(-50%, 0); }
+}
+.chat-floating-button {
+  width: 60px;
+  height: 60px;
+}
+.chat-unread {
+  background: #ff3b3b !important;
+  color: #fff !important;
+  border: 2px solid #fff;
+  box-shadow: 0 2px 8px #0007;
+  animation: badge-pulse 1s ease-in-out infinite;
+}
+@keyframes badge-pulse {
+  0%, 100% { transform: scale(1); }
+  50% { transform: scale(1.2); }
+}
+
+/* ===== Bigger board on phones, lighter animations ===== */
+.app-shell.in-game {
+  padding: 4px 4px;
+}
+.in-game .play-top {
+  padding: 0 4px;
+}
+.in-game .play-dock {
+  width: min(100%, 620px);
+}
+.yard-active,
+.pawn-ring {
+  animation: none;
+}
+.orbit-svg {
+  max-height: calc(100dvh - 120px);
+}
+@media (max-width: 850px) {
+  .orbit-svg {
+    max-height: calc(100dvh - 112px);
+  }
 }
