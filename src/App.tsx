@@ -1,12 +1,6 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   Copy,
-  Dice1,
-  Dice2,
-  Dice3,
-  Dice4,
-  Dice5,
-  Dice6,
   MessageCircle,
   Maximize,
   Plus,
@@ -20,6 +14,7 @@ import {
   getCurrentPlayer,
   getLegalMoves,
   hasFinished,
+  moveToken,
   rollDie,
   TURN_DURATION_MS,
   type GameState,
@@ -71,14 +66,28 @@ const COLOR_HEX: Record<string, string> = {
   pink: '#ed69a8'
 }
 
-const DICE_ICONS = [
-  Dice1,
-  Dice2,
-  Dice3,
-  Dice4,
-  Dice5,
-  Dice6
-]
+// A short beep (used for new chat messages, which must be noticed).
+function beep(frequency: number, duration: number, volume = 0.09) {
+  try {
+    const AudioContextClass = window.AudioContext || (window as Window & { webkitAudioContext?: typeof AudioContext }).webkitAudioContext
+    if (!AudioContextClass) return
+    const context = new AudioContextClass()
+    const oscillator = context.createOscillator()
+    const gain = context.createGain()
+    oscillator.type = 'sine'
+    oscillator.frequency.value = frequency
+    gain.gain.setValueAtTime(0.0001, context.currentTime)
+    gain.gain.exponentialRampToValueAtTime(volume, context.currentTime + 0.01)
+    gain.gain.exponentialRampToValueAtTime(0.0001, context.currentTime + duration)
+    oscillator.connect(gain)
+    gain.connect(context.destination)
+    oscillator.start()
+    oscillator.stop(context.currentTime + duration)
+    oscillator.onended = () => { void context.close() }
+  } catch {
+    // sound is optional
+  }
+}
 
 const SESSION_KEY = 'orbit_ludo_session'
 const AWAY_AFTER_MS = 25_000
@@ -122,6 +131,8 @@ export default function App() {
   const [secondsLeft, setSecondsLeft] = useState(15)
   const [noMoveNote, setNoMoveNote] = useState('')
   const [playersOpen, setPlayersOpen] = useState(false)
+  const [toast, setToast] = useState<{ id: string; name: string; body: string; system: boolean } | null>(null)
+  const [linger, setLinger] = useState<{ playerId: string; value: number } | null>(null)
 
   const receivedMessageIds = useRef<Set<string>>(new Set())
   const chatEndRef = useRef<HTMLDivElement | null>(null)
@@ -138,8 +149,16 @@ export default function App() {
   const lastTickRef = useRef(0)
   const pollCountRef = useRef(0)
   const firstLoadRef = useRef(true)
+  const soundRef = useRef(true)
+  const hostIdRef = useRef('')
+  const serverStateRef = useRef<GameState | null>(null)
+  const toastTimerRef = useRef<number | null>(null)
+  const playersKeyRef = useRef('')
+  const presenceKeyRef = useRef('')
 
   gameStateRef.current = gameState
+  soundRef.current = sound
+  hostIdRef.current = hostPlayerId
   roomStatusRef.current = roomStatus
   presenceRef.current = presence
 
@@ -168,12 +187,13 @@ export default function App() {
     gameState && playerId && gameState.botControlled.includes(playerId)
   )
 
-  const legalMoves =
-    gameState && gameState.diceValue !== null && isMyTurn
-      ? getLegalMoves(gameState, gameState.diceValue)
-      : []
-
-  const DiceIcon = DICE_ICONS[displayDie - 1] ?? Dice1
+  const legalMoves = useMemo(
+    () =>
+      gameState && gameState.diceValue !== null && isMyTurn
+        ? getLegalMoves(gameState, gameState.diceValue)
+        : [],
+    [gameState, isMyTurn]
+  )
 
   function serverNow() {
     return Date.now() + serverOffsetRef.current
@@ -203,10 +223,25 @@ export default function App() {
       !chatOpenRef.current
     ) {
       setUnreadCount(count => count + 1)
+
+      // Make new messages impossible to miss: a popup at the top + a sound.
+      setToast({
+        id: incoming.id,
+        name: incoming.player_id ? incoming.display_name : '',
+        body: incoming.body,
+        system: !incoming.player_id
+      })
+      if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current)
+      toastTimerRef.current = window.setTimeout(() => setToast(null), 5000)
+      if (soundRef.current) {
+        beep(760, 0.12)
+        window.setTimeout(() => beep(990, 0.16), 120)
+      }
     }
   }, [])
 
   function openChat() {
+    setToast(null)
     chatOpenRef.current = true
     setChatOpen(true)
     setUnreadCount(0)
@@ -232,16 +267,20 @@ export default function App() {
   function applySnapshot(snapshot: Snapshot | null | undefined) {
     if (!snapshot) return
     if (snapshot.version < versionRef.current) return
+    const isNewer = snapshot.version > versionRef.current
     versionRef.current = snapshot.version
 
     setRoomStatus(snapshot.status)
 
     // `undefined` means "this update did not include the game", so keep it.
-    if (snapshot.game_state !== undefined) {
+    // The same version is the same game: do not redraw the board for it.
+    if (snapshot.game_state !== undefined && isNewer) {
       const state = snapshot.game_state as GameState | null
       if (state && Array.isArray(state.players)) {
+        serverStateRef.current = state
         setGameState(state)
       } else {
+        serverStateRef.current = null
         setGameState(null)
       }
     }
@@ -266,6 +305,9 @@ export default function App() {
   function resetLocalRoom() {
     sessionRef.current = { roomId: '', roomCode: '', playerId: '', token: '' }
     versionRef.current = -1
+    serverStateRef.current = null
+    playersKeyRef.current = ''
+    presenceKeyRef.current = ''
     firstLoadRef.current = true
     localStorage.removeItem(SESSION_KEY)
 
@@ -358,16 +400,26 @@ export default function App() {
     setHostPlayerId(validHostId)
     setSpectating(mine.is_spectator)
 
-    setPlayers(rows.map(player => ({
+    const nextPlayers = rows.map(player => ({
       id: player.id,
       name: player.display_name,
       color: player.color as PlayerColor,
       isSpectator: player.is_spectator
-    })))
+    }))
+    const playersKey = JSON.stringify(nextPlayers)
+    if (playersKey !== playersKeyRef.current) {
+      playersKeyRef.current = playersKey
+      setPlayers(nextPlayers)
+    }
 
-    setPresence(
-      Object.fromEntries(rows.map(player => [player.id, player.last_seen_at]))
+    const nextPresence = Object.fromEntries(
+      rows.map(player => [player.id, player.last_seen_at])
     )
+    const presenceKey = JSON.stringify(nextPresence)
+    if (presenceKey !== presenceKeyRef.current) {
+      presenceKeyRef.current = presenceKey
+      setPresence(nextPresence)
+    }
 
     if (messageResult.data) {
       const loaded = [...(messageResult.data as MessageRow[])].reverse()
@@ -389,6 +441,9 @@ export default function App() {
 
     sessionRef.current = session
     versionRef.current = -1
+    serverStateRef.current = null
+    playersKeyRef.current = ''
+    presenceKeyRef.current = ''
     firstLoadRef.current = true
     receivedMessageIds.current.clear()
     syncClock(result.serverTime)
@@ -543,7 +598,7 @@ export default function App() {
     const spin = window.setInterval(() => setDisplayDie(rollDie()), 70)
 
     try {
-      const minimumSpin = new Promise(resolve => window.setTimeout(resolve, 650))
+      const minimumSpin = new Promise(resolve => window.setTimeout(resolve, 450))
       const [result] = await Promise.all([callApi('roll'), minimumSpin])
       const value = Number(result.value)
       if (value >= 1 && value <= 6) setDisplayDie(value)
@@ -571,15 +626,27 @@ export default function App() {
 
     actionLockRef.current = true
 
+    // Show the move at once (same rules as the server) so it feels instant.
+    // The server's answer replaces it a moment later.
+    try {
+      const guess = moveToken(gameState, tokenIndex, gameState.diceValue)
+      gameStateRef.current = guess
+      setGameState(guess)
+      if (guess.lastMove?.capturedTokens?.length) playSound(190, 0.24)
+    } catch {
+      // the server will decide
+    }
+
     try {
       const result = await callApi('move', { tokenIndex })
       applySnapshot(result.snapshot)
 
       const next = result.snapshot?.game_state as GameState | undefined
-      if (next?.lastMove?.capturedTokens?.length) playSound(190, 0.24)
       if (next?.winnerId) playSound(880, 0.5)
       setSecondsLeft(15)
     } catch (caught) {
+      // the move was refused: go back to what the server says
+      setGameState(serverStateRef.current)
       handleFailure(caught, 'Could not move that pawn.')
     } finally {
       actionLockRef.current = false
@@ -811,7 +878,10 @@ export default function App() {
 
       if (serverNow() - state.turnStartedAt < needed) return
 
-      const wait = 900 + Math.random() * 1100
+      // The host's device drives bots and timeouts quickly; everybody else is
+      // only a backup (in case the host's phone is asleep).
+      const isLeader = sessionRef.current.playerId === hostIdRef.current
+      const wait = isLeader ? 250 + Math.random() * 250 : 1800 + Math.random() * 1500
       if (Date.now() - lastTickRef.current < wait) return
       lastTickRef.current = Date.now()
 
@@ -880,7 +950,47 @@ export default function App() {
     }
   }, [lastRollStamp])
 
+  // Keep the rolled number visible for a moment after the turn has passed.
+  useEffect(() => {
+    const roll = gameStateRef.current?.lastRoll
+    if (!roll) return
+    setLinger({ playerId: roll.playerId, value: roll.value })
+    const timer = window.setTimeout(() => setLinger(null), 1600)
+    return () => window.clearTimeout(timer)
+  }, [lastRollStamp])
+
   const inGame = Boolean(roomId && roomStatus !== 'waiting' && gameState)
+
+  // Stable functions, so the board is not redrawn on every small update.
+  const rollRef = useRef<() => void>(() => {})
+  rollRef.current = () => { void rollDice() }
+  const onRollStable = useCallback(() => rollRef.current(), [])
+  const tokenClickRef = useRef<(index: number) => void>(() => {})
+  tokenClickRef.current = index => { void handleTokenClick(index) }
+  const onTokenClickStable = useCallback((index: number) => tokenClickRef.current(index), [])
+
+  // The dice belongs to the player whose turn it is. Right after a roll it stays
+  // for a moment at the player who rolled, so everybody can read the number.
+  const showLinger = Boolean(
+    linger && gameState && linger.playerId !== currentPlayer?.id
+  )
+  const diceHolderId =
+    gameState && !gameState.winnerId
+      ? showLinger && gameState.diceValue === null
+        ? linger!.playerId
+        : currentPlayer?.id ?? null
+      : null
+  const canRoll = Boolean(
+    gameState &&
+      !gameState.winnerId &&
+      isMyTurn &&
+      !botSeatMine &&
+      gameState.diceValue === null &&
+      !rolling
+  )
+  const diceShown: number | null = rolling || remoteRolling
+    ? displayDie
+    : gameState?.diceValue ?? (canRoll ? null : linger?.value ?? null)
 
   // Games made by an older server have no base/seat numbers; the new board
   // cannot draw them.
@@ -904,7 +1014,7 @@ export default function App() {
             ? 'A bot is playing for you'
             : isMyTurn
               ? gameState.diceValue === null
-                ? 'Your turn. Roll the dice!'
+                ? 'Your turn. Tap the dice to roll!'
                 : `You rolled ${gameState.diceValue}. Tap a glowing pawn`
               : `${currentPlayer?.name ?? 'Player'}'s turn`
 
@@ -1293,6 +1403,17 @@ export default function App() {
                       <button type="button" className="button button-secondary icon-button" onClick={() => void copyInvite()} aria-label="Copy invite link">
                         <Copy size={16} />
                       </button>
+                      <button
+                        type="button"
+                        className={`button icon-button chat-top-button ${unreadCount > 0 ? 'has-unread' : ''}`}
+                        onClick={openChat}
+                        aria-label="Open chat"
+                      >
+                        <MessageCircle size={18} />
+                        {unreadCount > 0 && (
+                          <span className="chat-badge">{unreadCount > 9 ? '9+' : unreadCount}</span>
+                        )}
+                      </button>
                       <button type="button" className="button button-secondary icon-button play-players-button" onClick={() => setPlayersOpen(true)} aria-label="Players">
                         <Users size={16} />
                       </button>
@@ -1331,7 +1452,14 @@ export default function App() {
                           playerId={playerId}
                           legalMoves={legalMoves}
                           isMyTurn={isMyTurn}
-                          onTokenClick={index => void handleTokenClick(index)}
+                          onTokenClick={onTokenClickStable}
+                          diceHolderId={diceHolderId}
+                          diceValue={diceShown}
+                          diceRolling={rolling || remoteRolling}
+                          canRoll={canRoll}
+                          onRoll={onRollStable}
+                          secondsLeft={secondsLeft}
+                          showTimer={Boolean(diceHolderId && diceHolderId === currentPlayer?.id && !showLinger)}
                         />
                       ) : (
                         <section className="panel">
@@ -1347,35 +1475,7 @@ export default function App() {
                   )}
 
                   <div className="play-dock">
-                    <div className="dock-row">
-                      <div className={`dice-face dock-dice ${rolling || remoteRolling ? 'dice-rolling' : ''}`}>
-                        <DiceIcon size={34} strokeWidth={2.2} />
-                      </div>
-                      <button
-                        type="button"
-                        className="button button-primary dock-roll"
-                        disabled={
-                          !isMyTurn ||
-                          botSeatMine ||
-                          rolling ||
-                          gameState?.diceValue !== null ||
-                          Boolean(gameState?.winnerId)
-                        }
-                        onClick={() => void rollDice()}
-                      >
-                        {rolling ? 'Rolling…' : 'Roll'}
-                      </button>
-                      <div className="dock-status">
-                        <div className="dock-text">{dockText}</div>
-                        <div className="timer-track">
-                          <div
-                            className="timer-fill"
-                            style={{ width: `${(secondsLeft / 15) * 100}%` }}
-                          />
-                        </div>
-                      </div>
-                      <strong className="dock-secs">{secondsLeft}s</strong>
-                    </div>
+                    <div className={`dock-text ${canRoll ? 'dock-text-go' : ''}`}>{dockText}</div>
                     {botSeatMine && (
                       <button
                         type="button"
@@ -1521,7 +1621,16 @@ export default function App() {
         )}
       </div>
 
-      {roomId && !chatOpen && (
+      {toast && !chatOpen && (
+        <button type="button" className="chat-toast" onClick={openChat}>
+          <MessageCircle size={18} />
+          <span className="chat-toast-text">
+            {toast.system ? toast.body : <><strong>{toast.name}:</strong> {toast.body}</>}
+          </span>
+        </button>
+      )}
+
+      {roomId && !chatOpen && !inGame && (
         <button
           type="button"
           className="chat-floating-button"
