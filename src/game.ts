@@ -695,15 +695,27 @@ export function skipTurn(
 }
 
 // Handles a dice roll for the current player.
-//  - If a pawn can move, the player now has to choose one.
-//  - Otherwise the turn passes.
+//  - If there is only one possible move (or all possible moves are identical,
+//    for example 4 pawns in the base and a 6), the move is made automatically.
+//  - If there is a real choice, the player has to pick a pawn.
+//  - If nothing can move, the turn passes.
 export function applyRoll(
   state: GameState,
   value: number
 ): GameState {
   const rolled = setDiceValue(state, value)
+  const moves = getLegalMoves(rolled, value)
 
-  if (getLegalMoves(rolled, value).length > 0) {
+  if (moves.length > 0) {
+    const player = getCurrentPlayer(rolled)!
+    const outcomes = new Set(
+      moves.map(index => rolled.tokens[player.id][index])
+    )
+
+    if (outcomes.size === 1) {
+      return moveToken(rolled, moves[0], value)
+    }
+
     return { ...rolled, turnStartedAt: Date.now() }
   }
 
@@ -797,4 +809,54 @@ export function chooseBotMove(
   }
 
   return best
+}
+
+// Removes a player from a running game completely (used when the host kicks
+// someone): their pawns disappear and the others simply carry on.
+// If only one player is left, that player wins.
+export function removePlayerFromGame(
+  state: GameState,
+  playerId: string
+): GameState {
+  const index = state.players.findIndex(player => player.id === playerId)
+  if (index < 0) return state
+
+  const wasTheirTurn = getCurrentPlayer(state)?.id === playerId
+  const players = state.players.filter(player => player.id !== playerId)
+
+  const tokens = { ...state.tokens }
+  delete tokens[playerId]
+  const missedTurns = { ...state.missedTurns }
+  delete missedTurns[playerId]
+  const sixDrought = { ...(state.sixDrought ?? {}) }
+  delete sixDrought[playerId]
+
+  let turnIndex = state.turnIndex
+  if (index < turnIndex) turnIndex -= 1
+  turnIndex = players.length ? turnIndex % players.length : 0
+
+  const next: GameState = {
+    ...state,
+    players,
+    tokens,
+    missedTurns,
+    sixDrought,
+    botControlled: state.botControlled.filter(id => id !== playerId),
+    finishedPlayers: state.finishedPlayers.filter(id => id !== playerId),
+    turnIndex,
+    diceValue: wasTheirTurn ? null : state.diceValue,
+    turnStartedAt: wasTheirTurn ? Date.now() : state.turnStartedAt,
+    lastMove:
+      state.lastMove?.playerId === playerId ? undefined : state.lastMove,
+    lastRoll:
+      state.lastRoll?.playerId === playerId ? undefined : state.lastRoll
+  }
+
+  if (players.length === 1 && !next.winnerId) {
+    next.winnerId = players[0].id
+    next.diceValue = null
+    next.finishedPlayers = [...next.finishedPlayers, players[0].id]
+  }
+
+  return next
 }
