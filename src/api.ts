@@ -9,6 +9,8 @@ export type Snapshot = {
   status: string
   game_state: GameState | Record<string, never> | null
   host_player_id: string | null
+  settings?: { turnSeconds?: number; teams?: boolean } | null
+  scores?: Record<string, { name: string; wins: number }> | null
 }
 
 export type ApiResult = {
