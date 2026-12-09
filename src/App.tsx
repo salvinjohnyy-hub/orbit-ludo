@@ -3,6 +3,8 @@ import {
   Copy,
   MessageCircle,
   Maximize,
+  QrCode as QrIcon,
+  Smile,
   Plus,
   Users,
   Volume2,
@@ -14,9 +16,16 @@ import {
   getCurrentPlayer,
   getLegalMoves,
   hasFinished,
+  formatPercent,
   moveToken,
+  playerProgressPercent,
   rollDie,
-  TURN_DURATION_MS,
+  EMOJIS,
+  PHRASES,
+  TURN_SECONDS_OPTIONS,
+  getActingPlayer,
+  getStandings,
+  getTurnSeconds,
   type GameState,
   type Player,
   type PlayerColor
@@ -24,7 +33,8 @@ import {
 
 import { supabase } from './supabase'
 import { ApiError, callLudo, type ApiResult, type Snapshot } from './api'
-import LudoBoard from './LudoBoard'
+import LudoBoard, { type BoardEmote } from './LudoBoard'
+import { makeQr } from './qr'
 
 type PlayerRow = {
   id: string
@@ -40,6 +50,7 @@ type MessageRow = {
   player_id?: string | null
   display_name: string
   body: string
+  kind?: string
   created_at?: string
 }
 
@@ -103,6 +114,67 @@ function readSavedSession(): Partial<Session> | null {
   }
 }
 
+function QrCode({ text }: { text: string }) {
+  let matrix: boolean[][] = []
+  try {
+    matrix = makeQr(text)
+  } catch {
+    return <p className="panel-subtitle">This link is too long for a QR code.</p>
+  }
+  const size = matrix.length + 8
+  let path = ''
+  matrix.forEach((row, y) =>
+    row.forEach((dark, x) => {
+      if (dark) path += `M${x + 4} ${y + 4}h1v1h-1z`
+    })
+  )
+  return (
+    <svg
+      className="qr-code"
+      viewBox={`0 0 ${size} ${size}`}
+      shapeRendering="crispEdges"
+      role="img"
+      aria-label="QR code to join the room"
+    >
+      <rect width={size} height={size} fill="#ffffff" rx="1.5" />
+      <path d={path} fill="#101436" />
+    </svg>
+  )
+}
+
+function Confetti() {
+  const pieces = useMemo(
+    () =>
+      Array.from({ length: 70 }, (_, i) => ({
+        left: Math.random() * 100,
+        delay: Math.random() * 2.2,
+        duration: 2.8 + Math.random() * 2.4,
+        size: 7 + Math.random() * 7,
+        color: ['#ed444b', '#3284e8', '#20a65a', '#f5c542', '#9859db', '#f28b32', '#16a6a0', '#ed69a8'][i % 8],
+        spin: Math.random() * 360
+      })),
+    []
+  )
+  return (
+    <div className="confetti" aria-hidden="true">
+      {pieces.map((piece, i) => (
+        <span
+          key={i}
+          style={{
+            left: `${piece.left}%`,
+            width: piece.size,
+            height: piece.size * 0.55,
+            background: piece.color,
+            animationDelay: `${piece.delay}s`,
+            animationDuration: `${piece.duration}s`,
+            transform: `rotate(${piece.spin}deg)`
+          }}
+        />
+      ))}
+    </div>
+  )
+}
+
 export default function App() {
   const [name, setName] = useState('')
   const [roomCode, setRoomCode] = useState('')
@@ -131,6 +203,11 @@ export default function App() {
   const [secondsLeft, setSecondsLeft] = useState(15)
   const [noMoveNote, setNoMoveNote] = useState('')
   const [playersOpen, setPlayersOpen] = useState(false)
+  const [settings, setSettings] = useState({ turnSeconds: 15, teams: false })
+  const [scores, setScores] = useState<Record<string, { name: string; wins: number }>>({})
+  const [emotes, setEmotes] = useState<BoardEmote[]>([])
+  const [emoteOpen, setEmoteOpen] = useState(false)
+  const [qrOpen, setQrOpen] = useState(false)
   const [toast, setToast] = useState<{ id: string; name: string; body: string; system: boolean } | null>(null)
   const [linger, setLinger] = useState<{ playerId: string; value: number } | null>(null)
 
@@ -151,6 +228,8 @@ export default function App() {
   const firstLoadRef = useRef(true)
   const soundRef = useRef(true)
   const hostIdRef = useRef('')
+  const playersRef = useRef<Player[]>([])
+  const emoteCooldownRef = useRef(0)
   const serverStateRef = useRef<GameState | null>(null)
   const toastTimerRef = useRef<number | null>(null)
   const playersKeyRef = useRef('')
@@ -159,6 +238,7 @@ export default function App() {
   gameStateRef.current = gameState
   soundRef.current = sound
   hostIdRef.current = hostPlayerId
+  playersRef.current = players
   roomStatusRef.current = roomStatus
   presenceRef.current = presence
 
@@ -187,6 +267,15 @@ export default function App() {
     gameState && playerId && gameState.botControlled.includes(playerId)
   )
 
+  // Team mode: a player with all pawns home plays the partner's pawns.
+  const actingPlayer = gameState ? getActingPlayer(gameState) : null
+  const playingForPartner = Boolean(
+    actingPlayer && currentPlayer && actingPlayer.id !== currentPlayer.id
+  )
+  const myTurnNow = Boolean(
+    isMyTurn && roomStatus === 'playing' && gameState && !gameState.winnerId && !botSeatMine
+  )
+
   const legalMoves = useMemo(
     () =>
       gameState && gameState.diceValue !== null && isMyTurn
@@ -211,6 +300,35 @@ export default function App() {
     }
 
     receivedMessageIds.current.add(incoming.id)
+
+    // Emotes are not chat: they float over the board for a moment.
+    if (incoming.kind === 'emote') {
+      const age = Date.now() + serverOffsetRef.current - Date.parse(incoming.created_at ?? '')
+      if (!silent && incoming.player_id && !(age > 6000)) {
+        const separator = incoming.body.indexOf(':')
+        const kind = incoming.body.slice(0, separator) === 'phrase' ? 'phrase' : 'emoji'
+        const value = incoming.body.slice(separator + 1)
+        const sender = playersRef.current.find(person => person.id === incoming.player_id)
+        let seed = 0
+        for (const ch of incoming.id) seed = (seed * 31 + ch.charCodeAt(0)) % 100000
+        const emote: BoardEmote = {
+          id: incoming.id,
+          playerId: incoming.player_id,
+          kind,
+          value,
+          cheer: sender ? Boolean(sender.isSpectator) : true,
+          name: incoming.display_name,
+          seed
+        }
+        setEmotes(list => [...list.slice(-7), emote])
+        window.setTimeout(
+          () => setEmotes(list => list.filter(item => item.id !== emote.id)),
+          3300
+        )
+      }
+      return
+    }
+
     setChat(items =>
       [...items, incoming].sort((a, b) =>
         (a.created_at ?? '').localeCompare(b.created_at ?? '')
@@ -271,6 +389,27 @@ export default function App() {
     versionRef.current = snapshot.version
 
     setRoomStatus(snapshot.status)
+
+    if (snapshot.settings) {
+      const next = {
+        turnSeconds: TURN_SECONDS_OPTIONS.includes(Number(snapshot.settings.turnSeconds))
+          ? Number(snapshot.settings.turnSeconds)
+          : 15,
+        teams: Boolean(snapshot.settings.teams)
+      }
+      setSettings(previous =>
+        previous.turnSeconds === next.turnSeconds && previous.teams === next.teams
+          ? previous
+          : next
+      )
+    }
+    if (snapshot.scores) {
+      setScores(previous =>
+        JSON.stringify(previous) === JSON.stringify(snapshot.scores)
+          ? previous
+          : (snapshot.scores as typeof previous)
+      )
+    }
 
     // `undefined` means "this update did not include the game", so keep it.
     // The same version is the same game: do not redraw the board for it.
@@ -354,14 +493,14 @@ export default function App() {
 
       supabase
         .from('rooms')
-        .select('id, code, status, game_state, host_player_id, version')
+        .select('id, code, status, game_state, host_player_id, version, settings, scores')
         .eq('id', id)
         .maybeSingle(),
 
       includeMessages
         ? supabase
             .from('room_messages')
-            .select('id, player_id, display_name, body, created_at')
+            .select('id, player_id, display_name, body, kind, created_at')
             .eq('room_id', id)
             .order('created_at', { ascending: false })
             .limit(100)
@@ -598,7 +737,7 @@ export default function App() {
     const spin = window.setInterval(() => setDisplayDie(rollDie()), 70)
 
     try {
-      const minimumSpin = new Promise(resolve => window.setTimeout(resolve, 450))
+      const minimumSpin = new Promise(resolve => window.setTimeout(resolve, 650))
       const [result] = await Promise.all([callApi('roll'), minimumSpin])
       const value = Number(result.value)
       if (value >= 1 && value <= 6) setDisplayDie(value)
@@ -665,6 +804,39 @@ export default function App() {
       if (result.message) receiveMessage(result.message as MessageRow, true)
     } catch (caught) {
       handleFailure(caught, 'Could not send your message.')
+    }
+  }
+
+  function buzz(pattern: number | number[]) {
+    if (!soundRef.current) return
+    try {
+      if ('vibrate' in navigator) navigator.vibrate(pattern)
+    } catch {
+      // vibration is optional
+    }
+  }
+
+  async function changeSettings(change: { turnSeconds?: number; teams?: boolean }) {
+    if (!isHost) return
+    try {
+      const result = await callApi('settings', change)
+      applySnapshot(result.snapshot)
+    } catch (caught) {
+      handleFailure(caught, 'Could not change the settings.')
+    }
+  }
+
+  async function sendEmote(kind: 'emoji' | 'phrase', value: string) {
+    if (Date.now() - emoteCooldownRef.current < 900) return
+    emoteCooldownRef.current = Date.now()
+    setEmoteOpen(false)
+    try {
+      await callApi('emote', { kind, value })
+    } catch (caught) {
+      if (caught instanceof ApiError && caught.code === 'SESSION') {
+        handleFailure(caught, '')
+      }
+      // a refused emote (too fast) is not worth an error message
     }
   }
 
@@ -874,7 +1046,7 @@ export default function App() {
       const away = !seen || serverNow() - Date.parse(seen) > AWAY_AFTER_MS
       const needed = botSeat || away
         ? BOT_DELAY_MS
-        : TURN_DURATION_MS + TIMEOUT_GRACE_MS
+        : getTurnSeconds(state) * 1000 + TIMEOUT_GRACE_MS
 
       if (serverNow() - state.turnStartedAt < needed) return
 
@@ -903,8 +1075,9 @@ export default function App() {
 
     const interval = window.setInterval(() => {
       const elapsed = serverNow() - gameState.turnStartedAt
+      const total = getTurnSeconds(gameState)
       setSecondsLeft(
-        Math.max(0, Math.min(15, Math.ceil((TURN_DURATION_MS - elapsed) / 1000)))
+        Math.max(0, Math.min(total, Math.ceil((total * 1000 - elapsed) / 1000)))
       )
 
       const roll = gameState.lastRoll
@@ -950,16 +1123,81 @@ export default function App() {
     }
   }, [lastRollStamp])
 
+  // "It's your turn": a buzz, and a flashing tab title when you are in another app/tab.
+  useEffect(() => {
+    if (!myTurnNow) return
+    buzz(document.hidden ? [220, 110, 220, 110, 220] : [80])
+
+    const original = document.title
+    let on = false
+    const flash = window.setInterval(() => {
+      if (document.hidden) {
+        on = !on
+        document.title = on ? '🎲 YOUR TURN!' : original
+      } else {
+        on = false
+        document.title = original
+      }
+    }, 900)
+    const back = () => {
+      if (!document.hidden) document.title = original
+    }
+    document.addEventListener('visibilitychange', back)
+
+    return () => {
+      window.clearInterval(flash)
+      document.removeEventListener('visibilitychange', back)
+      document.title = original
+    }
+  }, [myTurnNow, gameState?.turnIndex])
+
+  // A buzz when you roll a 6.
+  useEffect(() => {
+    const roll = gameStateRef.current?.lastRoll
+    if (roll && roll.value === 6 && roll.playerId === sessionRef.current.playerId) {
+      buzz([70, 40, 70])
+    }
+  }, [lastRollStamp])
+
+  // A capture: a buzz for the players involved, a sound for the others.
+  const lastMove = gameState?.lastMove
+  const captureSignature =
+    lastMove && (lastMove.capturedTokens?.length ?? 0) > 0
+      ? `${lastMove.timestamp}:${lastMove.playerId}:${lastMove.tokenIndex}`
+      : ''
+  useEffect(() => {
+    if (!captureSignature || !lastMove) return
+    if (Math.abs(Date.now() + serverOffsetRef.current - lastMove.timestamp) > 6000) return
+    const me = sessionRef.current.playerId
+    const involved =
+      lastMove.playerId === me ||
+      (lastMove.capturedTokens ?? []).some(hit => hit.playerId === me)
+    if (involved) buzz(220)
+    if (lastMove.playerId !== me) playSound(190, 0.24)
+  }, [captureSignature])
+
+  // The game just ended: a fanfare (and a buzz for the winner).
+  const winnerSignature = gameState?.winnerId ?? ''
+  useEffect(() => {
+    if (!winnerSignature) return
+    playSound(880, 0.45)
+    window.setTimeout(() => playSound(1175, 0.5), 260)
+    if (gameStateRef.current?.winnerIds?.includes(sessionRef.current.playerId)) {
+      buzz([120, 60, 120, 60, 300])
+    }
+  }, [winnerSignature])
+
   // Keep the rolled number visible for a moment after the turn has passed.
   useEffect(() => {
     const roll = gameStateRef.current?.lastRoll
     if (!roll) return
     setLinger({ playerId: roll.playerId, value: roll.value })
-    const timer = window.setTimeout(() => setLinger(null), 1600)
+    const timer = window.setTimeout(() => setLinger(null), 2200)
     return () => window.clearTimeout(timer)
   }, [lastRollStamp])
 
   const inGame = Boolean(roomId && roomStatus !== 'waiting' && gameState)
+
 
   // Stable functions, so the board is not redrawn on every small update.
   const rollRef = useRef<() => void>(() => {})
@@ -969,14 +1207,13 @@ export default function App() {
   tokenClickRef.current = index => { void handleTokenClick(index) }
   const onTokenClickStable = useCallback((index: number) => tokenClickRef.current(index), [])
 
-  // The dice belongs to the player whose turn it is. Right after a roll it stays
-  // for a moment at the player who rolled, so everybody can read the number.
-  const showLinger = Boolean(
-    linger && gameState && linger.playerId !== currentPlayer?.id
-  )
+  // Every player has a dice of their own. It is only there during their turn.
+  // Right after a roll the number stays visible for a moment (also after an
+  // automatic move or a bot move), so everybody can read it.
+  const lingerActive = Boolean(linger && gameState && !gameState.winnerId)
   const diceHolderId =
     gameState && !gameState.winnerId
-      ? showLinger && gameState.diceValue === null
+      ? gameState.diceValue === null && lingerActive && !rolling && !remoteRolling
         ? linger!.playerId
         : currentPlayer?.id ?? null
       : null
@@ -990,7 +1227,7 @@ export default function App() {
   )
   const diceShown: number | null = rolling || remoteRolling
     ? displayDie
-    : gameState?.diceValue ?? (canRoll ? null : linger?.value ?? null)
+    : gameState?.diceValue ?? (lingerActive ? linger!.value : null)
 
   // Games made by an older server have no base/seat numbers; the new board
   // cannot draw them.
@@ -1014,9 +1251,113 @@ export default function App() {
             ? 'A bot is playing for you'
             : isMyTurn
               ? gameState.diceValue === null
-                ? 'Your turn. Tap the dice to roll!'
-                : `You rolled ${gameState.diceValue}. Tap a glowing pawn`
+                ? playingForPartner
+                  ? `Your turn. Tap the dice, you move ${actingPlayer?.name}'s pawns!`
+                  : 'Your turn. Tap the dice to roll!'
+                : playingForPartner
+                  ? `You rolled ${gameState.diceValue}. Tap one of ${actingPlayer?.name}'s pawns`
+                  : `You rolled ${gameState.diceValue}. Tap a glowing pawn`
               : `${currentPlayer?.name ?? 'Player'}'s turn`
+
+  const standings = gameState?.winnerId ? getStandings(gameState) : []
+  const nameOf = (id: string) =>
+    gameState?.players.find(person => person.id === id)?.name ?? scores[id]?.name ?? 'Player'
+  const colorOf = (id: string) =>
+    COLOR_HEX[gameState?.players.find(person => person.id === id)?.color ?? 'red']
+
+  const best = (pick: (stat: NonNullable<GameState['stats']>[string]) => number, minimum: number) => {
+    if (!gameState?.stats) return null
+    let top: { id: string; value: number } | null = null
+    for (const [id, stat] of Object.entries(gameState.stats)) {
+      const value = pick(stat)
+      if (value >= minimum && (!top || value > top.value)) top = { id, value }
+    }
+    return top
+  }
+
+  const gameOverPanel = gameState?.winnerId ? (
+    <section className="gameover" role="status" aria-live="polite">
+      <Confetti />
+      <div className="gameover-trophy">🏆</div>
+      <h2 className="gameover-title">
+        {(gameState.winnerIds ?? [gameState.winnerId]).map(nameOf).join(' & ')}{' '}
+        {(gameState.winnerIds?.length ?? 1) > 1 ? 'win!' : 'wins!'}
+      </h2>
+      {gameState.teams && <p className="gameover-sub">Teamwork! Both partners got all pawns home.</p>}
+
+      <div className="podium">
+        {[standings[1], standings[0], standings[2]].map((entry, column) => {
+          if (!entry) return <div className="podium-slot" key={column} />
+          const place = column === 1 ? 1 : column === 0 ? 2 : 3
+          return (
+            <div className={`podium-slot podium-${place}`} key={entry.playerId}>
+              <div className="podium-avatar" style={{ background: colorOf(entry.playerId) }}>
+                {nameOf(entry.playerId).slice(0, 1).toUpperCase()}
+              </div>
+              <div className="podium-name">{nameOf(entry.playerId)}</div>
+              <div className="podium-percent">{formatPercent(entry.percent)}%</div>
+              <div className="podium-block">{entry.winner ? '1' : place}</div>
+            </div>
+          )
+        })}
+      </div>
+
+      <div className="awards">
+        {(() => {
+          const hunter = best(stat => stat.captures, 1)
+          const unlucky = best(stat => stat.captured, 1)
+          const streak = best(stat => stat.bestSixStreak, 2)
+          const sixes = best(stat => stat.sixes, 1)
+          return (
+            <>
+              {hunter && <div className="award">🏹 <b>Hunter</b>: {nameOf(hunter.id)} captured {hunter.value} {hunter.value === 1 ? 'pawn' : 'pawns'}</div>}
+              {unlucky && <div className="award">😢 <b>Most unlucky</b>: {nameOf(unlucky.id)} was captured {unlucky.value} {unlucky.value === 1 ? 'time' : 'times'}</div>}
+              {streak && <div className="award">🔥 <b>Longest streak</b>: {nameOf(streak.id)} rolled {streak.value} sixes in a row</div>}
+              {sixes && <div className="award">🎲 <b>Most sixes</b>: {nameOf(sixes.id)} rolled {sixes.value}</div>}
+            </>
+          )
+        })()}
+      </div>
+
+      <div className="stats-table">
+        <div className="stats-head"><span>Player</span><span>🏹</span><span>😢</span><span>🎲</span><span>%</span></div>
+        {gameState.players.map(person => {
+          const stat = gameState.stats?.[person.id]
+          return (
+            <div className="stats-row" key={person.id}>
+              <span><i style={{ background: COLOR_HEX[person.color] }} />{person.name}</span>
+              <span>{stat?.captures ?? 0}</span>
+              <span>{stat?.captured ?? 0}</span>
+              <span>{stat?.sixes ?? 0}</span>
+              <span>{formatPercent(playerProgressPercent(gameState, person.id))}</span>
+            </div>
+          )
+        })}
+      </div>
+
+      {Object.keys(scores).length > 0 && (
+        <div className="scoreboard">
+          <div className="scoreboard-title">👑 Wins in this room</div>
+          {Object.entries(scores)
+            .sort((a, b) => b[1].wins - a[1].wins)
+            .map(([id, entry]) => (
+              <div className="scoreboard-row" key={id}>
+                <span>{entry.name}</span>
+                <b>{entry.wins} {entry.wins === 1 ? 'win' : 'wins'}</b>
+              </div>
+            ))}
+        </div>
+      )}
+
+      {isHost ? (
+        <button type="button" className="button button-primary" onClick={() => void rematch()}>
+          Play again
+        </button>
+      ) : (
+        <p className="panel-subtitle">Waiting for the host to start a new game.</p>
+      )}
+    </section>
+  ) : null
 
   const playerList = gameState && (
     <div className="player-list">
@@ -1040,7 +1381,10 @@ export default function App() {
                 {player.id === playerId ? ' (you)' : ''}
               </div>
               <div className="player-meta">
-                {finished}/4 home
+                {gameState.teams && player.teamId !== undefined ? `Team ${player.teamId + 1} · ` : ''}
+                {formatPercent(playerProgressPercent(gameState, player.id))}% done
+                {' · '}{progress.filter(value => value === -1).length} in base
+                {' · '}{finished} home
                 {gameState.botControlled.includes(player.id)
                   ? ' · BOT ACTIVE'
                   : isAway(player.id)
@@ -1049,6 +1393,15 @@ export default function App() {
               </div>
             </div>
             {isCurrent && <span className="status-pill">TURN</span>}
+            <div className="progress-mini">
+              <div
+                className="progress-mini-fill"
+                style={{
+                  width: `${playerProgressPercent(gameState, player.id)}%`,
+                  background: COLOR_HEX[player.color]
+                }}
+              />
+            </div>
             {isHost && player.id !== playerId && players.some(p => p.id === player.id) && (
               <div className="host-player-actions">
                 <button type="button" className="mini-action" onClick={() => void transferHost(player.id)}>Make host</button>
@@ -1250,6 +1603,33 @@ export default function App() {
                     Copy invite link
                   </button>
 
+                  <a
+                    className="button whatsapp-button button-full"
+                    style={{ marginTop: 10 }}
+                    href={`https://wa.me/?text=${encodeURIComponent(`Join my Ludo game! 🎲 ${shareUrl}`)}`}
+                    target="_blank"
+                    rel="noreferrer"
+                  >
+                    Invite on WhatsApp
+                  </a>
+
+                  <button
+                    type="button"
+                    className="button button-secondary button-full"
+                    style={{ marginTop: 10 }}
+                    onClick={() => setQrOpen(open => !open)}
+                  >
+                    <QrIcon size={17} />
+                    {qrOpen ? 'Hide QR code' : 'Show QR code'}
+                  </button>
+
+                  {qrOpen && (
+                    <div className="qr-box">
+                      <QrCode text={shareUrl} />
+                      <p className="panel-subtitle">Friends next to you can scan this to join room {room}.</p>
+                    </div>
+                  )}
+
                   <h3 style={{ marginTop: 24 }}>Players ({activePlayers.length}/8)</h3>
 
                   <div className="player-list">
@@ -1311,6 +1691,50 @@ export default function App() {
                       </div>
                     </>
                   )}
+
+                  <h3 style={{ marginTop: 24 }}>Game settings</h3>
+                  <div className="settings-card">
+                    <div className="settings-row">
+                      <span>Turn timer</span>
+                      <div className="segmented">
+                        {TURN_SECONDS_OPTIONS.map(seconds => (
+                          <button
+                            type="button"
+                            key={seconds}
+                            className={settings.turnSeconds === seconds ? 'seg-active' : ''}
+                            disabled={!isHost}
+                            onClick={() => void changeSettings({ turnSeconds: seconds })}
+                          >
+                            {seconds}s
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                    <div className="settings-row">
+                      <span>
+                        Team mode (2 vs 2)
+                        <small>Partners sit opposite each other. When a player has all pawns home, they play their partner's pawns. Partners never capture each other.</small>
+                      </span>
+                      <button
+                        type="button"
+                        role="switch"
+                        aria-checked={settings.teams}
+                        className={`switch ${settings.teams ? 'switch-on' : ''}`}
+                        disabled={!isHost}
+                        onClick={() => void changeSettings({ teams: !settings.teams })}
+                      >
+                        <i />
+                      </button>
+                    </div>
+                    {settings.teams && (
+                      <p className="settings-hint">
+                        {activePlayers.length === 4
+                          ? 'Teams by join order: players 1 and 3 against players 2 and 4.'
+                          : `Team mode needs exactly 4 players (now ${activePlayers.length}).`}
+                      </p>
+                    )}
+                    {!isHost && <p className="settings-hint">Only the host can change the settings.</p>}
+                  </div>
 
                   {isHost && (
                     <button
@@ -1429,22 +1853,8 @@ export default function App() {
                     </div>
                   </div>
 
-                  {gameState?.winnerId ? (
-                    <section className="winner-panel" role="status" aria-live="polite">
-                      <div className="winner-icon">🏆</div>
-                      <h2 className="winner-title">
-                        {gameState.players.find(player => player.id === gameState.winnerId)?.name ?? 'A player'} wins!
-                      </h2>
-                      <p className="panel-subtitle">All four pawns reached home.</p>
-                      {isHost ? (
-                        <button type="button" className="button button-primary" onClick={() => void rematch()}>
-                          Play again
-                        </button>
-                      ) : (
-                        <p className="panel-subtitle">Waiting for the host to start a new game.</p>
-                      )}
-                    </section>
-                  ) : (
+                  {gameOverPanel ? (
+                    gameOverPanel                  ) : (
                     gameState && (
                       boardIsCurrent ? (
                         <LudoBoard
@@ -1459,7 +1869,10 @@ export default function App() {
                           canRoll={canRoll}
                           onRoll={onRollStable}
                           secondsLeft={secondsLeft}
-                          showTimer={Boolean(diceHolderId && diceHolderId === currentPlayer?.id && !showLinger)}
+                          turnSeconds={getTurnSeconds(gameState)}
+                          showTimer={Boolean(diceHolderId && diceHolderId === currentPlayer?.id)}
+                          actingPlayerId={actingPlayer?.id ?? null}
+                          emotes={emotes}
                         />
                       ) : (
                         <section className="panel">
@@ -1475,7 +1888,17 @@ export default function App() {
                   )}
 
                   <div className="play-dock">
-                    <div className={`dock-text ${canRoll ? 'dock-text-go' : ''}`}>{dockText}</div>
+                    <div className="dock-row2">
+                      <button
+                        type="button"
+                        className="emote-button"
+                        onClick={() => setEmoteOpen(true)}
+                        aria-label="Emotes and quick phrases"
+                      >
+                        <Smile size={24} />
+                      </button>
+                      <div className={`dock-text ${canRoll ? 'dock-text-go' : ''}`}>{dockText}</div>
+                    </div>
                     {botSeatMine && (
                       <button
                         type="button"
@@ -1537,6 +1960,33 @@ export default function App() {
                   YES, OBVIOUSLY 😘
                 </button>
               </div>
+            </div>
+          </div>
+        )}
+
+        {emoteOpen && (
+          <div className="sheet-backdrop" onClick={() => setEmoteOpen(false)}>
+            <div className="sheet" onClick={event => event.stopPropagation()}>
+              <div className="sheet-title">{spectating ? 'Cheer for the players' : 'Quick emotes'}</div>
+              <div className="emoji-grid">
+                {EMOJIS.map(emoji => (
+                  <button type="button" key={emoji} onClick={() => void sendEmote('emoji', emoji)}>
+                    {emoji}
+                  </button>
+                ))}
+              </div>
+              {!spectating && (
+                <>
+                  <div className="sheet-title">Quick phrases</div>
+                  <div className="phrase-list">
+                    {PHRASES.map(phrase => (
+                      <button type="button" key={phrase} onClick={() => void sendEmote('phrase', phrase)}>
+                        {phrase}
+                      </button>
+                    ))}
+                  </div>
+                </>
+              )}
             </div>
           </div>
         )}
