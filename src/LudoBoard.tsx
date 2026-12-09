@@ -7,10 +7,23 @@ import {
   getCurrentPlayer,
   hasFinished,
   isSafeSquare,
+  formatPercent,
+  playerProgressPercent,
   type GamePlayer,
   type GameState,
   type PlayerColor
 } from './game'
+
+// A floating emoji / phrase over a player's base (or a cheer from a spectator).
+export type BoardEmote = {
+  id: string
+  playerId: string
+  kind: 'emoji' | 'phrase'
+  value: string
+  cheer: boolean
+  name: string
+  seed: number
+}
 
 type Props = {
   gameState: GameState
@@ -26,7 +39,12 @@ type Props = {
   canRoll: boolean
   onRoll: () => void
   secondsLeft: number
+  turnSeconds: number
   showTimer: boolean
+
+  // Whose pawns can be tapped now (in team mode a finished player plays the partner's pawns).
+  actingPlayerId: string | null
+  emotes: BoardEmote[]
 }
 
 type Pt = { x: number; y: number }
@@ -278,7 +296,7 @@ function Pawn({ x, y, scale, color, selectable, mine, label, onClick }: PawnProp
       transform={`translate(${x} ${y}) scale(${scale})`}
       style={{
         transform: `translate(${x}px, ${y}px) scale(${scale})`,
-        transition: 'transform 90ms linear',
+        transition: 'transform 130ms linear',
         cursor: selectable ? 'pointer' : 'default'
       }}
       onClick={selectable ? onClick : undefined}
@@ -328,50 +346,59 @@ type DiceProps = {
   canRoll: boolean
   color: PlayerColor
   secondsLeft: number
+  maxSeconds: number
   showTimer: boolean
   onRoll: () => void
 }
 
-function Dice({ x, y, value, rolling, canRoll, color, secondsLeft, showTimer, onRoll }: DiceProps) {
+function Dice({ x, y, value, rolling, canRoll, color, secondsLeft, maxSeconds, showTimer, onRoll }: DiceProps) {
   const pips = value ? PIPS[value] ?? [] : []
-  const timerColor = secondsLeft > 8 ? '#5ee08a' : secondsLeft > 4 ? '#ffc94d' : '#ff5a5f'
+  const ratio = Math.max(0, Math.min(1, secondsLeft / maxSeconds))
+  const timerColor = ratio > 0.55 ? '#5ee08a' : ratio > 0.27 ? '#ffc94d' : '#ff5a5f'
+  const six = value === 6 && !rolling
+  const base = COLORS[color]
 
   return (
     <g
-      transform={`translate(${x} ${y})`}
+      transform={`translate(${x} ${y}) scale(0.92)`}
       style={{ cursor: canRoll ? 'pointer' : 'default' }}
       onClick={canRoll ? onRoll : undefined}
       role={canRoll ? 'button' : undefined}
       aria-label={canRoll ? 'Roll the dice' : 'Dice'}
     >
-      <ellipse cx="0.05" cy="1.42" rx="1.05" ry="0.26" fill="#000" opacity="0.3" />
-      <circle r="1.5" fill={COLORS[color]} opacity="0.3" />
+      <ellipse cx="0.25" cy="1.6" rx="1.25" ry="0.28" fill="#000" opacity="0.3" />
+      <circle cx="0.1" cy="0" r="1.75" fill={six ? '#ffd23f' : base} opacity={six ? 0.4 : 0.3} />
       {canRoll && (
-        <rect x="-1.42" y="-1.42" width="2.84" height="2.84" rx="0.8" fill="none" stroke="#ffe14d" strokeWidth="0.17" className="dice-glow" />
+        <rect x="-1.45" y="-1.5" width="2.95" height="2.95" rx="0.8" fill="none" stroke="#ffe14d" strokeWidth="0.17" className="dice-glow" />
       )}
       <g className={rolling ? 'dice-tumble' : 'dice-pop'} key={rolling ? 'rolling' : `v${value}`}>
-        <rect x="-1.15" y="-0.97" width="2.3" height="2.3" rx="0.58" fill="#9aa3c4" />
-        <rect x="-1.15" y="-1.15" width="2.3" height="2.3" rx="0.58" fill="url(#diceFace)" stroke="#ffffff" strokeWidth="0.07" />
-        <rect x="-0.98" y="-0.98" width="1.96" height="1.96" rx="0.46" fill="none" stroke="#1c2350" strokeOpacity="0.07" strokeWidth="0.05" />
-        <ellipse cx="-0.5" cy="-0.84" rx="0.62" ry="0.2" fill="#fff" opacity="0.7" transform="rotate(-14 -0.5 -0.84)" />
+        {/* the cube: top, side and front */}
+        <polygon points="-1.15,-0.95 0.95,-0.95 1.3,-1.3 -0.8,-1.3" fill={lighten(base, 0.55)} stroke="#ffffff" strokeWidth="0.06" strokeLinejoin="round" />
+        <polygon points="0.95,-0.95 1.3,-1.3 1.3,0.8 0.95,1.15" fill={darken(base, 0.12)} stroke="#ffffff" strokeWidth="0.06" strokeLinejoin="round" />
+        <rect x="-1.15" y="-0.95" width="2.1" height="2.1" rx="0.38" fill="url(#diceFace)" stroke="#ffffff" strokeWidth="0.07" />
+        <rect x="-1.0" y="-0.8" width="1.8" height="1.8" rx="0.3" fill="none" stroke="#1c2350" strokeOpacity="0.08" strokeWidth="0.05" />
+        <ellipse cx="-0.6" cy="-0.68" rx="0.5" ry="0.16" fill="#fff" opacity="0.75" transform="rotate(-14 -0.6 -0.68)" />
         {pips.map(([px, py], i) => (
           <g key={i}>
-            <circle cx={px} cy={py + 0.04} r="0.23" fill="#0b1240" opacity="0.25" />
-            <circle cx={px} cy={py} r="0.22" fill="url(#diceDot)" />
-            <circle cx={px - 0.06} cy={py - 0.07} r="0.06" fill="#fff" opacity="0.55" />
+            <circle cx={px * 0.95 - 0.1} cy={py * 0.95 + 0.14} r="0.23" fill="#0b1240" opacity="0.25" />
+            <circle cx={px * 0.95 - 0.1} cy={py * 0.95 + 0.1} r="0.22" fill={six ? '#c4161c' : 'url(#diceDot)'} />
+            <circle cx={px * 0.95 - 0.16} cy={py * 0.95 + 0.03} r="0.06" fill="#fff" opacity="0.55" />
           </g>
         ))}
         {!value && (
-          <text x="0" y="0.06" textAnchor="middle" dominantBaseline="central" fontSize="1.35" fontWeight="900" fill="#3a4580">
+          <text x="-0.1" y="0.16" textAnchor="middle" dominantBaseline="central" fontSize="1.35" fontWeight="900" fill="#3a4580">
             ?
           </text>
         )}
       </g>
+      {six && (
+        <circle cx="0.1" cy="0" r="1.2" fill="none" stroke="#ffd23f" strokeWidth="0.14" className="dice-burst" key={`burst-${value}`} />
+      )}
       {showTimer && (
         <g>
-          <rect x="-1.15" y="1.78" width="2.3" height="0.26" rx="0.13" fill="#ffffff" opacity="0.3" />
-          <rect x="-1.15" y="1.78" width={Math.max(0, Math.min(1, secondsLeft / 15)) * 2.3} height="0.26" rx="0.13" fill={timerColor} />
-          <text x="0" y="2.62" textAnchor="middle" fontSize="0.58" fontWeight="800" fill="#ffffff" stroke="#0b1a5a" strokeWidth="0.08" paintOrder="stroke">
+          <rect x="-1.15" y="1.85" width="2.45" height="0.26" rx="0.13" fill="#ffffff" opacity="0.3" />
+          <rect x="-1.15" y="1.85" width={ratio * 2.45} height="0.26" rx="0.13" fill={timerColor} />
+          <text x="0.1" y="2.7" textAnchor="middle" fontSize="0.58" fontWeight="800" fill="#ffffff" stroke="#0b1a5a" strokeWidth="0.08" paintOrder="stroke">
             {secondsLeft}s
           </text>
         </g>
@@ -393,10 +420,14 @@ function LudoBoardView({
   canRoll,
   onRoll,
   secondsLeft,
-  showTimer
+  turnSeconds,
+  showTimer,
+  actingPlayerId,
+  emotes
 }: Props) {
   const [animatedProgress, setAnimatedProgress] = useState<Record<string, number>>({})
   const firstRun = useRef(true)
+  const [puffKey, setPuffKey] = useState('')
   const last = gameState.lastMove
   const moveSignature = last
     ? `${last.playerId}:${last.tokenIndex}:${last.from}:${last.to}:${last.capturedTokens?.length ?? 0}`
@@ -412,6 +443,12 @@ function LudoBoardView({
     }
     let cancelled = false
     const timers: number[] = []
+
+    // A captured pawn: a burst on its square and a little shake of the board.
+    if ((move.capturedTokens?.length ?? 0) > 0) {
+      setPuffKey(moveSignature)
+      timers.push(window.setTimeout(() => { if (!cancelled) setPuffKey('') }, 900))
+    }
     const updates: Record<string, number> = {}
     updates[`${move.playerId}:${move.tokenIndex}`] = move.from
     for (const captured of move.capturedTokens ?? []) {
@@ -433,7 +470,7 @@ function LudoBoardView({
       steps.forEach((value, index) => {
         const timer = window.setTimeout(() => {
           if (!cancelled) setAnimatedProgress(current => ({ ...current, [key]: value }))
-        }, (index + 1) * 95)
+        }, (index + 1) * 135)
         timers.push(timer)
       })
       const finish = window.setTimeout(() => {
@@ -442,7 +479,7 @@ function LudoBoardView({
           delete next[key]
           return next
         })
-      }, (steps.length + 1) * 95)
+      }, (steps.length + 1) * 135)
       timers.push(finish)
     }
 
@@ -531,17 +568,24 @@ function LudoBoardView({
   L.cells.forEach(cell => grow(cell.x, cell.y, 0.6))
 
   const yardHalf = (YARD_SIZE / 2) * Math.SQRT2
-  const diceSpots: Record<number, Pt> = {}
+  const diceSpots: Record<string, Pt> = {}
   const labels = L.yards.flatMap((yard, k) => {
     const sitting = [...(playersByArm.get(k) ?? [])].sort((a, b) => a.slotIndex - b.slotIndex)
     const below = yard.centre.y >= 0
     const half = YARD_SIZE / 2
 
-    // The dice sits in the free space at the end of the arm, between the two yards.
-    const spotY = below ? 9.3 : -10.8
-    diceSpots[k] = { x: 0, y: spotY }
-    grow(-1.6, spotY - 1.6)
-    grow(1.6, spotY + 3.0)
+    // Every player has their own dice spot next to their own name tag.
+    const rows = Math.max(1, sitting.length)
+    const stack = 0.75 + (rows - 1) * 1.45 + 0.62
+    sitting.forEach(player => {
+      const spotX = yard.centre.x + (rows === 2 ? (player.slotIndex === 0 ? -1.3 : 1.3) : 0)
+      const spotY = below
+        ? yard.centre.y + half + stack + 0.3 + 1.5
+        : yard.centre.y - half - stack - 0.3 - 2.8
+      diceSpots[player.id] = { x: spotX, y: spotY }
+      grow(spotX - 1.6, spotY - 1.6)
+      grow(spotX + 1.6, spotY + 3.0)
+    })
 
     return sitting.map((player, index) => {
       const step = 0.75 + index * 1.45
@@ -555,16 +599,18 @@ function LudoBoardView({
   })
   L.yards.forEach(yard => grow(yard.centre.x, yard.centre.y, yardHalf + 0.2))
 
+  const sittingCount = (arm: number) => playersByArm.get(arm)?.length ?? 0
+
   const holder = diceHolderId
     ? gameState.players.find(player => player.id === diceHolderId) ?? null
     : null
-  const holderSpot = holder ? diceSpots[holder.armIndex] : null
+  const holderSpot = holder ? diceSpots[holder.id] ?? null : null
 
   const pad = 0.2
   const viewBox = `${minX - pad} ${minY - pad} ${maxX - minX + pad * 2} ${maxY - minY + pad * 2}`
 
   return (
-    <div className="orbit-board">
+    <div className={`orbit-board ${puffKey && puffKey === moveSignature ? 'board-shake' : ''}`}>
       <svg
         className="orbit-svg"
         viewBox={viewBox}
@@ -651,6 +697,27 @@ function LudoBoardView({
                 strokeWidth="0.06"
                 strokeDasharray="0.2 0.18"
               />
+              {sitting.map(owner => {
+                const percent = playerProgressPercent(gameState, owner.id)
+                const gx = yard.centre.x + (owner.slotIndex === 0 ? -NEST_GROUP_X : NEST_GROUP_X)
+                return (
+                  <g key={`progress-${owner.id}`}>
+                    <text
+                      x={gx}
+                      y={yard.centre.y - 1.78}
+                      textAnchor="middle"
+                      dominantBaseline="central"
+                      fontSize="0.64"
+                      fontWeight="800"
+                      fill={DARK[owner.color]}
+                    >
+                      {formatPercent(percent)}%
+                    </text>
+                    <rect x={gx - 1.05} y={yard.centre.y - 1.36} width="2.1" height="0.22" rx="0.11" fill="#e3e6f2" />
+                    <rect x={gx - 1.05} y={yard.centre.y - 1.36} width={(percent / 100) * 2.1} height="0.22" rx="0.11" fill={COLORS[owner.color]} />
+                  </g>
+                )
+              })}
               {yard.nests.map((group, slot) => {
                 const owner = sitting.find(player => player.slotIndex === slot)
                 return group.map((nest, i) => (
@@ -727,9 +794,16 @@ function LudoBoardView({
           const group = groups.get(key) ?? [item]
           const offsets = stackOffsets(group.length)
           const offset = offsets[Math.min(group.indexOf(item), offsets.length - 1)]
-          const mine = item.player.id === playerId
+          const actingId = actingPlayerId ?? playerId
+          const mine =
+            item.player.id === playerId ||
+            Boolean(
+              gameState.teams &&
+                viewer?.teamId !== undefined &&
+                item.player.teamId === viewer.teamId
+            )
           const selectable =
-            mine && isMyTurn && legalMoves.includes(item.tokenIndex)
+            isMyTurn && item.player.id === actingId && legalMoves.includes(item.tokenIndex)
           const baseScale = item.zone === 'cell' ? 1.08 : item.zone === 'finish' ? 0.42 : 0.78
           return (
             <Pawn
@@ -746,6 +820,65 @@ function LudoBoardView({
           )
         })}
 
+        {/* Burst where a pawn was captured */}
+        {puffKey && puffKey === moveSignature &&
+          (gameState.lastMove?.capturedTokens ?? []).map((hit, index) => {
+            const owner = gameState.players.find(player => player.id === hit.playerId)
+            if (!owner) return null
+            const at = L.loop[(owner.startOffset + hit.from) % L.total]
+            if (!at) return null
+            return (
+              <g key={`puff-${index}`} transform={`translate(${at.x} ${at.y})`}>
+                <circle r="0.5" fill="none" stroke="#ffffff" strokeWidth="0.14" className="puff-ring" />
+                <circle r="0.5" fill="none" stroke="#ffd23f" strokeWidth="0.1" className="puff-ring puff-ring-2" />
+                <text textAnchor="middle" dominantBaseline="central" fontSize="1.5" className="puff-emoji">💥</text>
+              </g>
+            )
+          })}
+
+        {/* Floating emotes and phrases over the players' bases; cheers from spectators */}
+        {emotes.map(emote => {
+          const owner = gameState.players.find(player => player.id === emote.playerId)
+          const yard = owner ? L.yards[owner.armIndex] : null
+
+          if (emote.cheer || !owner || !yard) {
+            if (emote.kind !== 'emoji') return null
+            const cx = ((emote.seed % 1000) / 1000 - 0.5) * 11
+            return (
+              <g key={emote.id} transform={`translate(${cx} 6.8)`}>
+                <g className="emote-cheer">
+                  <text textAnchor="middle" fontSize="2.2">{emote.value}</text>
+                  <text y="1.1" textAnchor="middle" fontSize="0.55" fontWeight="800" fill="#fff" stroke="#0b1a5a" strokeWidth="0.1" paintOrder="stroke">
+                    {emote.name.slice(0, 10)}
+                  </text>
+                </g>
+              </g>
+            )
+          }
+
+          const sx = yard.centre.x + (owner.slotIndex === 0 ? -NEST_GROUP_X : NEST_GROUP_X) * (sittingCount(owner.armIndex) === 2 ? 1 : 0)
+          if (emote.kind === 'emoji') {
+            return (
+              <g key={emote.id} transform={`translate(${sx} ${yard.centre.y + 0.3})`}>
+                <g className="emote-rise">
+                  <text textAnchor="middle" dominantBaseline="central" fontSize="2.6">{emote.value}</text>
+                </g>
+              </g>
+            )
+          }
+          const width = Math.min(5.2, 1.2 + emote.value.length * 0.42)
+          return (
+            <g key={emote.id} transform={`translate(${sx} ${yard.centre.y - 0.2})`}>
+              <g className="emote-pop">
+                <rect x={-width / 2} y="-0.7" width={width} height="1.4" rx="0.7" fill="#ffffff" stroke={COLORS[owner.color]} strokeWidth="0.12" />
+                <polygon points="-0.25,0.68 0.25,0.68 0,1.15" fill="#ffffff" stroke={COLORS[owner.color]} strokeWidth="0.08" strokeLinejoin="round" />
+                <rect x="-0.3" y="0.62" width="0.6" height="0.14" fill="#ffffff" />
+                <text textAnchor="middle" dominantBaseline="central" y="0.02" fontSize="0.62" fontWeight="800" fill="#202333">{emote.value}</text>
+              </g>
+            </g>
+          )
+        })}
+
         {/* The dice, next to the player whose turn it is */}
         {holderSpot && (
           <Dice
@@ -756,6 +889,7 @@ function LudoBoardView({
             canRoll={canRoll}
             color={holder!.color}
             secondsLeft={secondsLeft}
+            maxSeconds={turnSeconds}
             showTimer={showTimer}
             onRoll={onRoll}
           />
