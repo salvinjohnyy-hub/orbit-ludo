@@ -209,7 +209,7 @@ export default function App() {
   const [emoteOpen, setEmoteOpen] = useState(false)
   const [qrOpen, setQrOpen] = useState(false)
   const [toast, setToast] = useState<{ id: string; name: string; body: string; system: boolean } | null>(null)
-  const [linger, setLinger] = useState<{ playerId: string; value: number } | null>(null)
+  const [lingerExpired, setLingerExpired] = useState<number | null>(null)
 
   const receivedMessageIds = useRef<Set<string>>(new Set())
   const chatEndRef = useRef<HTMLDivElement | null>(null)
@@ -1187,12 +1187,12 @@ export default function App() {
     }
   }, [winnerSignature])
 
-  // Keep the rolled number visible for a moment after the turn has passed.
+  // The rolled number stays visible for a moment after the turn has passed.
   useEffect(() => {
     const roll = gameStateRef.current?.lastRoll
     if (!roll) return
-    setLinger({ playerId: roll.playerId, value: roll.value })
-    const timer = window.setTimeout(() => setLinger(null), 2200)
+    const stamp = roll.timestamp
+    const timer = window.setTimeout(() => setLingerExpired(stamp), 2200)
     return () => window.clearTimeout(timer)
   }, [lastRollStamp])
 
@@ -1210,12 +1210,23 @@ export default function App() {
   // Every player has a dice of their own. It is only there during their turn.
   // Right after a roll the number stays visible for a moment (also after an
   // automatic move or a bot move), so everybody can read it.
-  const lingerActive = Boolean(linger && gameState && !gameState.winnerId)
+  // (Worked out straight from the game, not from a delayed effect, so the dice
+  // never jumps to another player's base for a split second.)
+  const lastRoll = gameState?.lastRoll
+  const lingerActive = Boolean(
+    lastRoll &&
+      gameState &&
+      !gameState.winnerId &&
+      lastRoll.timestamp !== lingerExpired &&
+      serverNow() - lastRoll.timestamp < 6000
+  )
   const diceHolderId =
     gameState && !gameState.winnerId
-      ? gameState.diceValue === null && lingerActive && !rolling && !remoteRolling
-        ? linger!.playerId
-        : currentPlayer?.id ?? null
+      ? rolling || gameState.diceValue !== null
+        ? currentPlayer?.id ?? null
+        : lingerActive
+          ? lastRoll!.playerId
+          : currentPlayer?.id ?? null
       : null
   const canRoll = Boolean(
     gameState &&
@@ -1227,7 +1238,7 @@ export default function App() {
   )
   const diceShown: number | null = rolling || remoteRolling
     ? displayDie
-    : gameState?.diceValue ?? (lingerActive ? linger!.value : null)
+    : gameState?.diceValue ?? (lingerActive ? lastRoll!.value : null)
 
   // Games made by an older server have no base/seat numbers; the new board
   // cannot draw them.
