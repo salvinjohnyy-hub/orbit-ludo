@@ -33,7 +33,18 @@ export type Player = {
   avatar?: string
 }
 
+export type PlayerStats = {
+  rolls: number
+  sixes: number
+  sixStreak: number
+  bestSixStreak: number
+  captures: number
+  captured: number
+}
+
 export type GamePlayer = Player & {
+  // Team mode (2 vs 2): partners sit opposite each other and share a team number.
+  teamId?: number
   startOffset: number
   laneIndex: number
   armIndex: number
@@ -49,6 +60,14 @@ export type GameState = {
   diceValue: number | null
   winnerId: string | null
   turnStartedAt: number
+
+  // Host settings
+  turnSeconds?: number
+  teams?: boolean
+
+  // Numbers for the end-of-game screen
+  stats?: Record<string, PlayerStats>
+  winnerIds?: string[]
 
   // How many dice rolls a player made (with 2+ pawns in the base) since
   // their last 6. Used to make a 6 come around often enough.
@@ -221,9 +240,40 @@ export function isOnHomeLane(
   )
 }
 
+export function emptyStats(): PlayerStats {
+  return { rolls: 0, sixes: 0, sixStreak: 0, bestSixStreak: 0, captures: 0, captured: 0 }
+}
+
+export function getTurnSeconds(state: { turnSeconds?: number }): number {
+  return state.turnSeconds ?? TURN_DURATION_MS / 1000
+}
+
+// Whose pawns does the current turn move?
+// Normally the current player's own. In team mode, a player who already has
+// all four pawns home plays the pawns of their partner.
+export function getActingPlayer(state: GameState): GamePlayer | null {
+  const current = getCurrentPlayer(state)
+  if (!current) return null
+
+  if (state.teams && current.teamId !== undefined) {
+    const allHome = (state.tokens[current.id] ?? []).every(progress =>
+      hasFinished(current, progress)
+    )
+    if (allHome) {
+      const partner = state.players.find(
+        other => other.id !== current.id && other.teamId === current.teamId
+      )
+      if (partner) return partner
+    }
+  }
+
+  return current
+}
+
 export function createInitialGameState(
   players: Player[],
-  random: () => number = Math.random
+  random: () => number = Math.random,
+  options: { turnSeconds?: number; teams?: boolean } = {}
 ): GameState {
   const activePlayers = players.filter(
     player => !player.isSpectator
@@ -234,6 +284,10 @@ export function createInitialGameState(
     activePlayers.length > MAX_PLAYERS
   ) {
     throw new Error('A Ludo game requires 2 to 8 active players.')
+  }
+
+  if (options.teams && activePlayers.length !== 4) {
+    throw new Error('Team mode needs exactly 4 players.')
   }
 
   const arms = BOARD_ARMS
@@ -252,7 +306,8 @@ export function createInitialGameState(
         laneIndex: seat.arm,
         armIndex: seat.arm,
         slotIndex: seat.slot,
-        trackLength
+        trackLength,
+        teamId: options.teams ? seat.arm % 2 : undefined
       }
     })
     // Turn order goes clockwise around the board.
@@ -260,8 +315,10 @@ export function createInitialGameState(
 
   const tokens: Record<string, number[]> = {}
   const missedTurns: Record<string, number> = {}
+  const stats: Record<string, PlayerStats> = {}
 
   for (const player of gamePlayers) {
+    stats[player.id] = emptyStats()
     tokens[player.id] = [
       HOME_POSITION,
       HOME_POSITION,
@@ -280,6 +337,9 @@ export function createInitialGameState(
     diceValue: null,
     winnerId: null,
     turnStartedAt: Date.now(),
+    turnSeconds: options.turnSeconds ?? TURN_DURATION_MS / 1000,
+    teams: Boolean(options.teams),
+    stats,
     missedTurns,
     botControlled: [],
     finishedPlayers: []
@@ -343,7 +403,7 @@ export function getLegalMoves(
   state: GameState,
   roll: number
 ): number[] {
-  const player = getCurrentPlayer(state)
+  const player = getActingPlayer(state)
 
   if (
     !player ||
@@ -462,9 +522,10 @@ export function moveToken(
   tokenIndex: number,
   roll: number
 ): GameState {
-  const player = getCurrentPlayer(state)
+  const current = getCurrentPlayer(state)
+  const player = getActingPlayer(state)
 
-  if (!player || state.winnerId) {
+  if (!current || !player || state.winnerId) {
     throw new Error('The game has already finished.')
   }
 
@@ -523,6 +584,14 @@ export function moveToken(
   ) {
     for (const opponent of state.players) {
       if (opponent.id === player.id) continue
+      // In team mode partners never capture each other.
+      if (
+        state.teams &&
+        opponent.teamId !== undefined &&
+        opponent.teamId === player.teamId
+      ) {
+        continue
+      }
 
       updatedTokens[opponent.id].forEach(
         (opponentProgress, opponentIndex) => {
@@ -553,10 +622,15 @@ export function moveToken(
     }
   }
 
-  const playerHasWon =
-    updatedTokens[player.id].every(
-      position => hasFinished(player, position)
-    )
+  // Alone: all four own pawns home. In team mode: all pawns of the whole team home.
+  const winners = state.players.filter(
+    other =>
+      other.id === player.id ||
+      (state.teams && other.teamId !== undefined && other.teamId === player.teamId)
+  )
+  const playerHasWon = winners.every(member =>
+    updatedTokens[member.id].every(position => hasFinished(member, position))
+  )
 
   const reachedHome = hasFinished(player, newProgress)
 
@@ -565,11 +639,26 @@ export function moveToken(
 
   const missedTurns = {
     ...state.missedTurns,
-    [player.id]: 0
+    [current.id]: 0
+  }
+
+  const stats = { ...(state.stats ?? {}) }
+  if (capturedTokens.length > 0) {
+    stats[current.id] = {
+      ...(stats[current.id] ?? emptyStats()),
+      captures: (stats[current.id]?.captures ?? 0) + capturedTokens.length
+    }
+    for (const hit of capturedTokens) {
+      stats[hit.playerId] = {
+        ...(stats[hit.playerId] ?? emptyStats()),
+        captured: (stats[hit.playerId]?.captured ?? 0) + 1
+      }
+    }
   }
 
   const nextState: GameState = {
     ...state,
+    stats,
     tokens: updatedTokens,
     turnIndex:
       playerHasWon || getsAnotherTurn
@@ -577,8 +666,9 @@ export function moveToken(
         : getNextTurnIndex(state),
     diceValue: null,
     winnerId: playerHasWon
-      ? player.id
+      ? current.id
       : null,
+    winnerIds: playerHasWon ? winners.map(member => member.id) : undefined,
     turnStartedAt: Date.now(),
     missedTurns,
     lastMove: {
@@ -595,11 +685,11 @@ export function moveToken(
 
   if (
     playerHasWon &&
-    !nextState.finishedPlayers.includes(player.id)
+    !nextState.finishedPlayers.includes(current.id)
   ) {
     nextState.finishedPlayers = [
       ...nextState.finishedPlayers,
-      player.id
+      current.id
     ]
   }
 
@@ -628,13 +718,27 @@ export function setDiceValue(
     throw new Error('The dice has already been rolled.')
   }
 
-  const inBase = (state.tokens[player.id] ?? []).filter(
+  const acting = getActingPlayer(state) ?? player
+  const inBase = (state.tokens[acting.id] ?? []).filter(
     progress => progress === HOME_POSITION
   ).length
   const drought = state.sixDrought?.[player.id] ?? 0
 
+  const before = state.stats?.[player.id] ?? emptyStats()
+  const streak = value === 6 ? before.sixStreak + 1 : 0
+
   return {
     ...state,
+    stats: {
+      ...(state.stats ?? {}),
+      [player.id]: {
+        ...before,
+        rolls: before.rolls + 1,
+        sixes: before.sixes + (value === 6 ? 1 : 0),
+        sixStreak: streak,
+        bestSixStreak: Math.max(before.bestSixStreak, streak)
+      }
+    },
     diceValue: value,
     sixDrought: {
       ...(state.sixDrought ?? {}),
@@ -655,8 +759,9 @@ export function pickDiceValue(
   random: () => number = Math.random
 ): number {
   const player = getCurrentPlayer(state)
-  const inBase = player
-    ? (state.tokens[player.id] ?? []).filter(
+  const acting = getActingPlayer(state)
+  const inBase = acting
+    ? (state.tokens[acting.id] ?? []).filter(
         progress => progress === HOME_POSITION
       ).length
     : 0
@@ -707,7 +812,7 @@ export function applyRoll(
   const moves = getLegalMoves(rolled, value)
 
   if (moves.length > 0) {
-    const player = getCurrentPlayer(rolled)!
+    const player = getActingPlayer(rolled)!
     const outcomes = new Set(
       moves.map(index => rolled.tokens[player.id][index])
     )
@@ -783,7 +888,7 @@ export function chooseBotMove(
   moves: number[],
   roll: number
 ): number {
-  const player = getCurrentPlayer(state)
+  const player = getActingPlayer(state)
   if (!player || moves.length === 0) return moves[0] ?? 0
 
   let best = moves[0]
@@ -835,9 +940,17 @@ export function removePlayerFromGame(
   if (index < turnIndex) turnIndex -= 1
   turnIndex = players.length ? turnIndex % players.length : 0
 
+  const stats = { ...(state.stats ?? {}) }
+  delete stats[playerId]
+
   const next: GameState = {
     ...state,
-    players,
+    // Without a partner the team game cannot go on: everybody plays for themselves.
+    teams: false,
+    players: state.teams
+      ? players.map(other => ({ ...other, teamId: undefined }))
+      : players,
+    stats,
     tokens,
     missedTurns,
     sixDrought,
@@ -860,3 +973,70 @@ export function removePlayerFromGame(
 
   return next
 }
+
+// How far a player is, in percent (0 to 100).
+// Every pawn can collect (finish position + 1) points: a pawn in the base has
+// 0, a pawn on the start square has 1, and a pawn that is home has all of them.
+// Example: 3 pawns home and 1 in the base = 75 %.
+export function playerProgressPercent(
+  state: GameState,
+  playerId: string
+): number {
+  const player = state.players.find(p => p.id === playerId)
+  if (!player) return 0
+
+  const perPawn = finishPosition(player) + 1
+  const total = perPawn * TOKENS_PER_PLAYER
+  const earned = (state.tokens[playerId] ?? []).reduce(
+    (sum, progress) => sum + (progress === HOME_POSITION ? 0 : progress + 1),
+    0
+  )
+
+  return Math.min(100, (earned / total) * 100)
+}
+
+// 33.3333 -> "33.33", 12 -> "12", 12.5 -> "12.5"
+export function formatPercent(value: number): string {
+  return String(Number(value.toFixed(2)))
+}
+
+// Final ranking: the winner(s) first, then everybody by progress.
+export function getStandings(
+  state: GameState
+): Array<{ playerId: string; percent: number; rank: number; winner: boolean }> {
+  const winners = new Set(state.winnerIds ?? (state.winnerId ? [state.winnerId] : []))
+
+  return state.players
+    .map(player => ({
+      playerId: player.id,
+      percent: playerProgressPercent(state, player.id),
+      winner: winners.has(player.id)
+    }))
+    .sort((a, b) => Number(b.winner) - Number(a.winner) || b.percent - a.percent)
+    .map((entry, index) => ({ ...entry, rank: entry.winner ? 1 : index + 1 }))
+}
+
+// Quick emotes (the server only accepts these).
+export const EMOJIS = [
+  '😂', '🤣', '😍', '😎', '😡', '😭', '😱', '🥳',
+  '😅', '🤔', '🙄', '😴', '🤯', '😈', '💀', '👏',
+  '👍', '👎', '🙏', '💪', '🔥', '🎉', '❤️', '🍀',
+  '🎲', '🤝', '👑', '🤡', '😜', '🥲', '🫡', '🤩'
+]
+
+export const PHRASES = [
+  'Nice move!',
+  'Oops!',
+  'Hurry up!',
+  'Good game!',
+  'Well played!',
+  'Unlucky!',
+  'Thanks!',
+  'Wait for me!',
+  "Let's go!",
+  'No way!',
+  'Sorry!',
+  'My turn!'
+]
+
+export const TURN_SECONDS_OPTIONS = [10, 15, 30]
