@@ -1040,3 +1040,21 @@ export const PHRASES = [
 ]
 
 export const TURN_SECONDS_OPTIONS = [10, 15, 30]
+
+// Whose dice is shown on the board?
+// While YOU are rolling it is always yours: the server's answer (and the new
+// turn) can reach your phone a moment before the roll animation ends, and the
+// dice must not jump to the next player's base in between.
+export function pickDiceHolder(input: {
+  rolling: boolean
+  myId: string
+  currentId: string | null
+  diceValue: number | null
+  lastRollPlayerId: string | null
+  lingerActive: boolean
+}): string | null {
+  if (input.rolling) return input.myId
+  if (input.diceValue !== null) return input.currentId
+  if (input.lingerActive && input.lastRollPlayerId) return input.lastRollPlayerId
+  return input.currentId
+}
