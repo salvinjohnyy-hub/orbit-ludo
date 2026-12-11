@@ -18,6 +18,7 @@ import {
   hasFinished,
   formatPercent,
   moveToken,
+  pickDiceHolder,
   playerProgressPercent,
   rollDie,
   EMOJIS,
@@ -1222,11 +1223,14 @@ export default function App() {
   )
   const diceHolderId =
     gameState && !gameState.winnerId
-      ? rolling || gameState.diceValue !== null
-        ? currentPlayer?.id ?? null
-        : lingerActive
-          ? lastRoll!.playerId
-          : currentPlayer?.id ?? null
+      ? pickDiceHolder({
+          rolling,
+          myId: playerId,
+          currentId: currentPlayer?.id ?? null,
+          diceValue: gameState.diceValue,
+          lastRollPlayerId: lastRoll?.playerId ?? null,
+          lingerActive
+        })
       : null
   const canRoll = Boolean(
     gameState &&
